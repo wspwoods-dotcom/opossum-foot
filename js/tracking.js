@@ -165,17 +165,17 @@ var Tracking = (function () {
     timer = setInterval(updateBar, 500);
     $('track-bar').classList.add('show');
     syncFab();
-    $('btn-track-pause').textContent = 'Pause';
+    $('btn-track-pause').textContent = t('trk.pause');
     updateBar();
     toast('Tracking — your route and mileage are recording.');
   }
   function pauseResume() {
     if (state === 'tracking') {
       state = 'paused'; pauseStart = Date.now();
-      $('btn-track-pause').textContent = 'Resume';
+      $('btn-track-pause').textContent = t('trk.resume');
     } else if (state === 'paused') {
       state = 'tracking'; pauseAccum += Date.now() - pauseStart;
-      $('btn-track-pause').textContent = 'Pause';
+      $('btn-track-pause').textContent = t('trk.pause');
     }
     updateBar();
   }
@@ -623,7 +623,7 @@ var Tracking = (function () {
        are dragged or stretches are cut — same format as the Paperwork
        readout (fmtMiles: tenths of a mile). */
     var mi = $('fix-bar-miles');
-    if (mi) mi.textContent = 'Trip: ' + fmtMiles(fixMiles(fixPts) + fixPendingMi);
+    if (mi) mi.textContent = t('trk.trip', { mi: fmtMiles(fixMiles(fixPts) + fixPendingMi) });
     var db = $('btn-fix-draw'), du = $('btn-fix-undo'), cn = $('btn-fix-connect'), ct = $('btn-fix-cut'),
         sp = $('btn-fix-stop'), bk = $('btn-fix-back'), rm = $('btn-fix-remove'),
         fc = $('btn-fix-cancel'), fd = $('btn-fix-done');
@@ -636,18 +636,18 @@ var Tracking = (function () {
       vis(du, !!(fixRun && fixRun.pts.length));
       vis(cn, !!(fixRun && fixRun.tPt && fixRun.pts.length));
       vis(sp, !!fixRun);
-      if (fixDrawMsg) { lb.textContent = fixDrawMsg; }
-      else if (!fixRun) lb.textContent = 'Draw — tap any point to grow the route from it, or tap the map to start a stretch wherever you like.';
-      else if (!fixRun.pts.length) lb.textContent = fixRun.aPt ? 'Drawing from that point — tap the map to lay points along the route.' : 'Drawing a stretch of its own — tap the map to lay points along it.';
-      else if (!fixRun.tPt) lb.textContent = 'Tap the map to keep drawing, tap any point to connect to it, or Stop here to leave the stretch open.';
-      else if (fixRun.tPt === fixRun.aPt) lb.textContent = 'Connect — the drawn stretch closes back onto the point you started from.';
-      else lb.textContent = 'Connect — the drawn stretch runs to that point, and the route carries on from there.';
+      if (fixDrawMsg) { lb.textContent = tEn(fixDrawMsg); }
+      else if (!fixRun) lb.textContent = t('trk.draw.start');
+      else if (!fixRun.pts.length) lb.textContent = fixRun.aPt ? t('trk.draw.frompoint') : t('trk.draw.own');
+      else if (!fixRun.tPt) lb.textContent = t('trk.draw.keep');
+      else if (fixRun.tPt === fixRun.aPt) lb.textContent = t('trk.draw.closeback');
+      else lb.textContent = t('trk.draw.runs');
       return;
     }
     vis(db, true); vis(fc, true); vis(fd, true); vis(ct, false); vis(rm, false);
     vis(du, fixUndoStack.length > 0); vis(cn, false); vis(sp, false); vis(bk, false); /* hu (Q280): Undo shows once a step exists */
     if (!fixSel || fixSel.a === null) {
-      lb.textContent = 'Fix route — drag a point to move it, tap a point to pick it, or Draw to lay a stretch by hand. Undo backs out the last step.';
+      lb.textContent = t('trk.fix.home');
       ap.style.display = 'none';
     } else if (fixSel.b === null) {
       /* hy (Q288): the bar names the picked point — which one it is,
@@ -655,9 +655,9 @@ var Tracking = (function () {
          same spot — and Remove point rides beside the invitation to
          tap a second point. */
       var nm = fixPointName(fixSel.a);
-      lb.textContent = 'You picked ' + nm.text + '.' +
-        (nm.stack.length > 1 ? ' ' + nm.stack.length + ' points sit on this spot — tap it again for the one underneath.' : '') +
-        ' Tap a second point to connect or cut — or Remove point takes this one out.';
+      lb.textContent = t('trk.fix.picked', { name: nm.text }) +
+        (nm.stack.length > 1 ? t('trk.fix.stack', { n: nm.stack.length }) : '') +
+        t('trk.fix.second');
       ap.style.display = 'none';
       vis(rm, true);
     } else if (fixSel.a === 0 && fixSel.b === fixPts.length - 1 && fixPts.length > 2) {
@@ -670,11 +670,11 @@ var Tracking = (function () {
       vis(db, false); /* ic (Q293): a pair is picked — Draw is not an option until it clears */
       var gap = hav(fixPts[0], fixPts[fixPts.length - 1]);
       if (gap < 1) {
-        lb.textContent = "Those two are the route's first and last points, and they already meet — this route is closed.";
+        lb.textContent = t('trk.fix.meet');
         ap.style.display = 'none';
       } else {
-        lb.textContent = 'Join the two ends — the route closes into a loop, and ' + fmtDist(gap) + ' of route comes back in.';
-        ap.textContent = 'Join the ends';
+        lb.textContent = t('trk.fix.join', { dist: fmtDist(gap) });
+        ap.textContent = t('trk.fix.joinends');
         ap.style.display = '';
       }
     } else {
@@ -696,25 +696,25 @@ var Tracking = (function () {
         /* ic (Q294): one leg already joins them (through a stack) —
            that leg is the thing he tapped; Cut splits IT, and no
            point comes out. */
-        lb.textContent = 'These two already connect — Cut here splits the route between them, leaving a break.';
-        ap.textContent = 'Cut it';
+        lb.textContent = t('trk.fix.already');
+        ap.textContent = t('trk.fix.cutit');
         ap.style.display = '';
       } else if (nBetween === 0 && pb.seg === pa.seg) {
-        lb.textContent = 'These two already connect — Cut here splits the route between them, leaving a break.';
-        ap.textContent = 'Cut it';
+        lb.textContent = t('trk.fix.already');
+        ap.textContent = t('trk.fix.cutit');
         ap.style.display = '';
       } else if (nBetween === 0) {
-        lb.textContent = 'Connect these two points — the break closes, and ' + fmtDist(hav(pa, pb)) + ' of route comes back in.';
-        ap.textContent = 'Connect';
+        lb.textContent = t('trk.fix.closebreak', { dist: fmtDist(hav(pa, pb)) });
+        ap.textContent = t('trk.fix.connect');
         ap.style.display = '';
       } else if (pb.seg === pa.seg) {
-        lb.textContent = 'Connect runs a straight line between these two points (' + fmtDist(hav(pa, pb)) + ' across) and every point stays — nothing else about the route changes — or Cut, and the ' + nBetween + ' point' + (nBetween === 1 ? '' : 's') + ' in between come out.';
-        ap.textContent = 'Connect';
+        lb.textContent = t('trk.fix.straightcut', { dist: fmtDist(hav(pa, pb)), n: nBetween, points: t(nBetween === 1 ? 'trk.point' : 'trk.points') });
+        ap.textContent = t('trk.fix.connect');
         ap.style.display = '';
         vis(ct, true);
       } else {
-        lb.textContent = 'Connect these two points — a straight line joins them (' + fmtDist(hav(pa, pb)) + ' across), and every point stays; nothing else about the route changes.';
-        ap.textContent = 'Connect';
+        lb.textContent = t('trk.fix.straight', { dist: fmtDist(hav(pa, pb)) });
+        ap.textContent = t('trk.fix.connect');
         ap.style.display = '';
       }
     }
@@ -963,11 +963,11 @@ var Tracking = (function () {
       return;
     }
     if (fixRun.pts.indexOf(p) >= 0) {
-      fixDrawMsg = 'That is a point you just drew — tap the map to keep drawing, or an existing point to connect to it.';
+      fixDrawMsg = t('trk.msg.justdrew');
       fixBar(); return;
     }
     if (p === fixRun.aPt) {
-      if (!fixRun.pts.length) { fixRun = null; fixDrawMsg = 'Anchor cleared — tap any point to start drawing from it, or tap the map to start a stretch of its own.'; fixDraw(); fixBar(); return; }
+      if (!fixRun.pts.length) { fixRun = null; fixDrawMsg = t('trk.msg.anchor'); fixDraw(); fixBar(); return; }
       /* ib (2026-11-21, Q290, Tanner): with points laid, the starting
          point is a target like any other — tapping it aims the
          stretch home, and Connect closes it back onto its start. */
@@ -980,7 +980,7 @@ var Tracking = (function () {
        clean merge at an end; a copy where the target sits
        mid-stretch, so the target's own stretch is never rerouted). */
     if (!fixRun.pts.length) {
-      fixDrawMsg = 'Lay a point or two along the route first — joining two points directly is Connect’s work: Back, then tap the two points.';
+      fixDrawMsg = t('trk.msg.layfirst');
       fixBar(); return;
     }
     fixRun.tPt = p;
@@ -1006,7 +1006,7 @@ var Tracking = (function () {
   }
   function fixDrawUndo() {
     if (!fixRun || !fixRun.pts.length) {
-      fixDrawMsg = 'Nothing to undo — tap the map to lay a point.';
+      fixDrawMsg = t('trk.msg.noundo');
       fixBar(); return;
     }
     fixRun.pts.pop();
@@ -1296,16 +1296,16 @@ var Tracking = (function () {
     if (!drawPts) { bar.classList.remove('show'); return; }
     bar.classList.add('show');
     if (ap) {
-      if (drawOffer === 'close') { ap.textContent = 'Close the loop'; ap.style.display = ''; }
-      else if (drawOffer === 'remove') { ap.textContent = 'Remove this dot'; ap.style.display = ''; }
+      if (drawOffer === 'close') { ap.textContent = t('trk.draw.closeloop'); ap.style.display = ''; }
+      else if (drawOffer === 'remove') { ap.textContent = t('trk.draw.removedot'); ap.style.display = ''; }
       else ap.style.display = 'none';
     }
-    if (drawOffer === 'close') lb.textContent = 'Close the loop — the route ties back to its first point, and the closing stretch counts in the miles.';
-    else if (drawOffer === 'remove') lb.textContent = 'That point is picked — Remove this dot takes it out, or tap the map to keep drawing.';
-    else if (drawClosed) lb.textContent = 'Loop closed — Save it as it stands, or Undo takes the closing point back and reopens the drawing.';
-    else if (!drawPts.length) lb.textContent = 'Draw a route — tap the map to lay the route, point by point.';
-    else if (drawPts.length === 1) lb.textContent = 'One point down — tap the map to keep drawing the route.';
-    else lb.textContent = 'Tap the map to keep drawing, drag a point to move it, tap a point to take it out, or Save the route as it stands.';
+    if (drawOffer === 'close') lb.textContent = t('trk.draw.closeloop.msg');
+    else if (drawOffer === 'remove') lb.textContent = t('trk.draw.removedot.msg');
+    else if (drawClosed) lb.textContent = t('trk.draw.closed.msg');
+    else if (!drawPts.length) lb.textContent = t('trk.draw.none.msg');
+    else if (drawPts.length === 1) lb.textContent = t('trk.draw.one.msg');
+    else lb.textContent = t('trk.draw.many.msg');
     drawMilesEl();
     var un = $('btn-draw-undo'); if (un) un.style.display = drawPts.length ? '' : 'none';
     var sv = $('btn-draw-save'); if (sv) sv.disabled = drawPts.length < 2;
@@ -1423,7 +1423,7 @@ var Tracking = (function () {
     var tripDrawn = drawn && !!savedCtx && !pending;
     var rf = $('btn-route-fix'); if (rf) rf.style.display = tripDrawn ? '' : 'none';
     var dn = $('btn-route-done'); if (dn) dn.style.display = tripDrawn ? '' : 'none';
-    var lb = $('route-bar-label'); if (lb) lb.textContent = pending ? 'Route — not saved yet' : 'Route on the map';
+    var lb = $('route-bar-label'); if (lb) lb.textContent = pending ? t('route.notsaved') : t('route.onmap');
     /* id (2026-11-21, Q296, Tanner): the ib bottom-of-map Show/Hide
        route pill is REMOVED at his word — it was built from a
        misunderstood note and he changed his mind besides. The route
