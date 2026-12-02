@@ -10,6 +10,10 @@
 var Markers = (function () {
   var layer = null, mapRef = null;
   var FAM_LABEL = { homes: 'Homes & structures', ground: 'Ground sign', tree: 'Tree & vegetation', feeding: 'Feeding & remains', scent: 'Scent & communication', forage: 'Forage & finds' };
+  /* ca9: family labels follow the reader's language; FAM_LABEL stays as
+     the English data record. */
+  function famLabel(k) { var v = t('mk.fam.' + k); return v !== 'mk.fam.' + k ? v : (FAM_LABEL[k] || k); }
+  function forageFamLabel(k) { var v = t('mk.ffam.' + k); return v !== 'mk.ffam.' + k ? v : (FORAGE_FAM_LABEL[k] || ''); }
   var FORAGE_FAM_LABEL = { fungi: 'Fungi & mushrooms', fruit: 'Fruits & berries', greens: 'Greens, shoots & plants', mast: 'Nuts & mast', other: 'Other finds' };
 
   function data() {
@@ -86,7 +90,7 @@ var Markers = (function () {
     cancelAll();
     if (window.cancelAllMapModes) window.cancelAllMapModes(); /* fw: one picking mode at a time */
     setLock(true);
-    $('mk-hint').textContent = 'Tap the map where the sign is.';
+    $('mk-hint').textContent = t('mk.hint.pin');
     $('mk-hint').classList.add('show');
     mode = 'pin-tap';
   }
@@ -124,7 +128,7 @@ var Markers = (function () {
     if (window.cancelAllMapModes) window.cancelAllMapModes(); /* fw: one picking mode at a time */
     setLock(true);
     mode = 'area'; areaPts = [];
-    $('mk-hint').textContent = 'Tap the corners around the patch.';
+    $('mk-hint').textContent = t('mk.hint.area');
     $('mk-hint').classList.add('show');
     $('mk-area-bar').classList.add('show');
     updateAreaBar();
@@ -140,7 +144,7 @@ var Markers = (function () {
   }
   function updateAreaBar() {
     var b = $('btn-mk-area-done'); if (b) b.disabled = areaPts.length < 3;
-    var n = $('mk-area-count'); if (n) n.textContent = areaPts.length ? areaPts.length + (areaPts.length === 1 ? ' corner' : ' corners') : 'No corners yet';
+    var n = $('mk-area-count'); if (n) n.textContent = areaPts.length ? t(areaPts.length === 1 ? 'mk.corner' : 'mk.corners', { n: areaPts.length }) : t('mk.nocorners');
   }
 
   /* ---------- form ---------- */
@@ -155,7 +159,7 @@ var Markers = (function () {
   }
   function renderKindChoice() {
     var el = $('mk-kind-name');
-    if (!pendingKind) { el.textContent = 'Choose the kind of sign…'; return; }
+    if (!pendingKind) { el.textContent = t('mk.choose'); return; }
     el.innerHTML = glyphFor(pendingKind) + '<span>' + esc(pendingKind.name) + '</span>';
   }
   function openKindPicker() {
@@ -178,16 +182,16 @@ var Markers = (function () {
         if (f && e.name.toLowerCase().indexOf(f) < 0) return;
         rows += row('sign', e.ref, fam, e.name, SIGN_GLYPHS[e.ref]); any = true;
       });
-      if (rows) html += '<div class="mk-fam-head">' + FAM_LABEL[fam] + '</div>' + rows;
+      if (rows) html += '<div class="mk-fam-head">' + esc(famLabel(fam)) + '</div>' + rows;
     });
     var frows = '';
     FORAGE_CATALOG.forEach(function (e) {
       if (f && e.name.toLowerCase().indexOf(f) < 0) return;
       frows += row('forage', e.glyph, 'forage', e.name, FORAGE_GLYPHS[e.glyph]); any = true;
     });
-    if (frows) html += '<div class="mk-fam-head">' + FAM_LABEL.forage + '</div>' +
-      '<p class="dim mk-disclaimer">Not a foraging guide: these pins mark where things grow and what feeds on them — not what is safe to eat. Never eat a wild plant or mushroom based on this app; confirm any identification with a trusted field guide or an expert first.</p>' + frows;
-    host.innerHTML = any ? html : '<p class="dim">No kinds match that search.</p>';
+    if (frows) html += '<div class="mk-fam-head">' + esc(famLabel('forage')) + '</div>' +
+      '<p class="dim mk-disclaimer">' + esc(t('mk.disclaimer')) + '</p>' + frows;
+    host.innerHTML = any ? html : '<p class="dim">' + esc(t('mk.nomatch')) + '</p>';
     var btns = host.querySelectorAll('.mk-kind-row');
     for (var i = 0; i < btns.length; i++) btns[i].onclick = function () {
       var cat = this.getAttribute('data-cat'), ref = this.getAttribute('data-ref');
@@ -207,7 +211,7 @@ var Markers = (function () {
         /* fy: tap opens the photo viewer (zoom + save), like every other photo in the app. */
         img.style.cursor = 'pointer';
         img.onclick = function () {
-          if (window.openPhotoViewerLayer2) openPhotoViewerLayer2(p, 'Sign photo', function (ph) { return URL.createObjectURL(ph.blob); }, function () {
+          if (window.openPhotoViewerLayer2) openPhotoViewerLayer2(p, t('mk.signphoto'), function (ph) { return URL.createObjectURL(ph.blob); }, function () {
             closeModal2();
             IDB.del('photos', p.id).then(function () { renderFormPhotos(editId); });
           });
@@ -263,16 +267,16 @@ var Markers = (function () {
     if (!mk) return;
     detailId = id;
     var html = '<div class="mk-detail-head"><span class="mk-kind-ic big">' + glyphFor(mk) + '</span><div><h3>' + esc(mk.name) + '</h3>' +
-      '<p class="dim">' + esc(mk.cat === 'sign' ? FAM_LABEL[mk.fam] : FORAGE_FAM_LABEL[(forageEntry(mk.ref) || {}).fam] || 'Forage & finds') + ' · ' + (mk.poly ? 'Area' : 'Pin') + ' · ' + new Date(mk.createdAt).toLocaleDateString() + '</p></div></div>';
+      '<p class="dim">' + esc(mk.cat === 'sign' ? famLabel(mk.fam) : forageFamLabel((forageEntry(mk.ref) || {}).fam) || famLabel('forage')) + ' · ' + esc(mk.poly ? t('mk.area') : t('mk.pin')) + ' · ' + new Date(mk.createdAt).toLocaleDateString(appLocale()) + '</p></div></div>';
     /* Q194 (2026-10-18): Tanner — his photo and his note come FIRST; the
        catalog description lives as a tab at the bottom of the page. */
     html += '<div class="mk-detail-photos" id="mk-detail-photos"></div>';
-    if (mk.note) html += '<div class="card mk-note-card"><strong>Your note</strong><p>' + esc(mk.note) + '</p></div>';
+    if (mk.note) html += '<div class="card mk-note-card"><strong>' + esc(t('mk.yournote')) + '</strong><p>' + esc(mk.note) + '</p></div>';
     $('mk-detail-body').innerHTML = html;
     var infoHost = $('mk-detail-info');
     if (infoHost) {
       infoHost.innerHTML = '<div class="setsec" style="margin-top:14px">' +
-        '<button type="button" class="setsec-head" id="mk-info-head" aria-expanded="false"><span>' + (mk.cat === 'sign' ? 'How to read it' : 'About this find') + '</span><span class="setsec-chev" aria-hidden="true">›</span></button>' +
+        '<button type="button" class="setsec-head" id="mk-info-head" aria-expanded="false"><span>' + esc(mk.cat === 'sign' ? t('mk.readit') : t('mk.aboutfind')) + '</span><span class="setsec-chev" aria-hidden="true">›</span></button>' +
         '<div class="setsec-body" id="mk-info-body" hidden><div class="card mk-info-card">' + infoHtml(mk) + '</div></div></div>';
       $('mk-info-head').onclick = function () {
         var b = $('mk-info-body'); if (!b) return;
@@ -287,7 +291,7 @@ var Markers = (function () {
         /* fy: tap opens the photo viewer (zoom + save), like every other photo in the app. */
         img.style.cursor = 'pointer';
         img.onclick = function () {
-          if (window.openPhotoViewerLayer2) openPhotoViewerLayer2(p, mk.name || 'Sign photo', function (ph) { return URL.createObjectURL(ph.blob); }, function () {
+          if (window.openPhotoViewerLayer2) openPhotoViewerLayer2(p, mk.name || t('mk.signphoto'), function (ph) { return URL.createObjectURL(ph.blob); }, function () {
             closeModal2();
             IDB.del('photos', p.id).then(function () { openDetail(id); });
           });
@@ -300,23 +304,23 @@ var Markers = (function () {
   function infoHtml(mk) {
     if (mk.cat === 'sign') {
       var e = signEntry(mk.ref); if (!e) return '';
-      return '<strong>How to read it</strong><p>' + esc(e.desc) + '</p>' +
-        '<p><strong>Who makes it:</strong> ' + esc(e.species) + '</p>' +
-        '<p><strong>Skill:</strong> ' + esc(e.skill) + '</p>' +
-        '<p class="dim">From the Sign &amp; Forage Reference — sources cited there.</p>';
+      return '<strong>' + esc(t('mk.readit')) + '</strong><p>' + esc(e.desc) + '</p>' +
+        '<p><strong>' + esc(t('mk.who')) + '</strong> ' + esc(e.species) + '</p>' +
+        '<p><strong>' + esc(t('mk.skill')) + '</strong> ' + esc(e.skill) + '</p>' +
+        '<p class="dim">' + esc(t('mk.fromref')) + '</p>';
     }
     var f = forageEntry(mk.ref); if (!f) return '';
-    return '<strong>How to spot it</strong><p>' + esc(f.recog) + '</p>' +
-      '<p><strong>Where:</strong> ' + esc(f.region) + ' · <strong>Season:</strong> ' + esc(f.season) + '</p>' +
-      '<p><strong>Who feeds on it:</strong> ' + esc(f.animals) + '</p>' +
-      '<p><strong>Skill:</strong> ' + esc(f.skill) + '</p>' +
-      (f.safety ? '<p class="mk-safety"><strong>Caution:</strong> ' + esc(f.safety) + '</p>' : '') +
-      '<p class="dim">Not a foraging guide — this pin marks where it grows and what feeds on it, not what is safe to eat.</p>';
+    return '<strong>' + esc(t('mk.spotit')) + '</strong><p>' + esc(f.recog) + '</p>' +
+      '<p><strong>' + esc(t('mk.where')) + '</strong> ' + esc(f.region) + ' · <strong>' + esc(t('mk.season')) + '</strong> ' + esc(f.season) + '</p>' +
+      '<p><strong>' + esc(t('mk.feeds')) + '</strong> ' + esc(f.animals) + '</p>' +
+      '<p><strong>' + esc(t('mk.skill')) + '</strong> ' + esc(f.skill) + '</p>' +
+      (f.safety ? '<p class="mk-safety"><strong>' + esc(t('mk.caution')) + '</strong> ' + esc(f.safety) + '</p>' : '') +
+      '<p class="dim">' + esc(t('mk.notguide')) + '</p>';
   }
   function deleteDetail() {
     if (!detailId) return;
     var id = detailId;
-    if (!window.confirm('Delete this marker for good? This cannot be undone.')) return;
+    if (!window.confirm(t('mk.confirmdel'))) return;
     Store.data.markers = data().filter(function (m) { return m.id !== id; });
     Store.save();
     IDB.all('photos').then(function (all) {
@@ -385,24 +389,24 @@ var Markers = (function () {
         if (e.fam !== fam) return;
         if (!hit(e.name, e.species, e.desc)) return;
         rows += '<div class="mk-ref-row">' + glyphSpan(SIGN_GLYPHS[e.ref]) + '<div><strong>' + esc(e.name) + '</strong>' +
-          '<p>' + esc(e.desc) + '</p><p class="dim">Who makes it: ' + esc(e.species) + ' · Skill: ' + esc(e.skill) + '</p></div></div>';
+          '<p>' + esc(e.desc) + '</p><p class="dim">' + esc(t('mk.ref.who')) + esc(e.species) + esc(t('mk.ref.skill')) + esc(e.skill) + '</p></div></div>';
       });
-      if (rows) { html += '<h4 class="mk-ref-fam">' + Markers.famLabel[fam] + '</h4>' + rows; any = true; }
+      if (rows) { html += '<h4 class="mk-ref-fam">' + esc(t('mk.fam.' + fam) !== 'mk.fam.' + fam ? t('mk.fam.' + fam) : Markers.famLabel[fam]) + '</h4>' + rows; any = true; }
     });
     var frows = '';
     FORAGE_CATALOG.forEach(function (e) {
       if (!hit(e.name, e.recog, e.animals)) return;
       frows += '<div class="mk-ref-row">' + glyphSpan(FORAGE_GLYPHS[e.glyph]) + '<div><strong>' + esc(e.name) + '</strong>' +
-        '<p>' + esc(e.recog) + '</p><p class="dim">' + esc(e.region) + ' · ' + esc(e.season) + ' · Skill: ' + esc(e.skill) + '</p>' +
-        '<p class="dim">Who feeds on it: ' + esc(e.animals) + '</p>' +
-        (e.safety ? '<p class="mk-safety">Caution: ' + esc(e.safety) + '</p>' : '') + '</div></div>';
+        '<p>' + esc(e.recog) + '</p><p class="dim">' + esc(e.region) + ' · ' + esc(e.season) + esc(t('mk.ref.skill')) + esc(e.skill) + '</p>' +
+        '<p class="dim">' + esc(t('mk.ref.feeds')) + esc(e.animals) + '</p>' +
+        (e.safety ? '<p class="mk-safety">' + esc(t('mk.ref.caution')) + esc(e.safety) + '</p>' : '') + '</div></div>';
     });
     if (frows) {
-      html += '<h4 class="mk-ref-fam">Forage &amp; finds</h4>' +
-        '<p class="dim mk-disclaimer">Not a foraging guide: these pins mark where things grow and what feeds on them — not what is safe to eat. Never eat a wild plant or mushroom based on this app; confirm any identification with a trusted field guide or an expert first.</p>' + frows;
+      html += '<h4 class="mk-ref-fam">' + esc(t('mk.fam.forage')) + '</h4>' +
+        '<p class="dim mk-disclaimer">' + esc(t('mk.disclaimer')) + '</p>' + frows;
       any = true;
     }
-    if (!any) html = '<p class="dim">Nothing in the reference matches that search.</p>';
+    if (!any) html = '<p class="dim">' + esc(t('mk.ref.nomatch')) + '</p>';
     if (!q) {
       function srcList(title, arr) {
         if (!arr || !arr.length) return '';
@@ -414,7 +418,7 @@ var Markers = (function () {
         });
         return h + '</ul>';
       }
-      html += srcList('Sources — sign', CATALOG_SOURCES.sign) + srcList('Sources — forage &amp; finds', CATALOG_SOURCES.forage);
+      html += srcList(t('mk.src.sign'), CATALOG_SOURCES.sign) + srcList(t('mk.src.forage'), CATALOG_SOURCES.forage);
     }
     host.innerHTML = html;
   }
@@ -444,7 +448,7 @@ var Markers = (function () {
     $('mk-kind-search').addEventListener('input', function () { Markers.renderKindList(this.value); });
     $('btn-mk-photo').onclick = function () { $('mk-photo-input').click(); };
     $('mk-photo-input').addEventListener('change', function () {
-      if (this.files && this.files.length) { Markers.addPhotoFiles(this.files); toast(this.files.length + (this.files.length === 1 ? ' photo' : ' photos') + ' will attach when you save.'); }
+      if (this.files && this.files.length) { Markers.addPhotoFiles(this.files); toast(t('mk.photos', { n: this.files.length, w: t(this.files.length === 1 ? 'mk.photo' : 'mk.photosw') })); }
       this.value = '';
     });
     $('btn-mk-save').onclick = function () { Markers.saveForm(); };
