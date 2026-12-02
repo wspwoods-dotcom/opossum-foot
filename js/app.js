@@ -61,7 +61,7 @@ var STATES = [
   { code: "WY", name: "Wyoming", file: "wyoming-2026-27.json", provisional: false }
 ];
 var REMINDER_LINE = 'Reminder only — always verify with your state agency and local ordinances.';
-var APP_VERSION = 'beta 0.1 · build 2026-11-21in';
+var APP_VERSION = 'beta 0.1 · build 2026-12-01io';
 /* Demo mode (?demo=1): seeds fictional data on a FRESH install only, for
    screenshots and in-person demos. Never touches existing data. */
 var DEMO = /[?&]demo=1\b/.test(location.search);
@@ -495,6 +495,10 @@ function showModal(html) {
   $('modal').classList.remove('sponsor-sheet'); /* Q171: sheet mode is opt-in per open */
   $('modal').classList.remove('sheet-dress'); /* gx: the bulk family's sheet dress is opt-in per open, same pattern */
   $('modal').classList.add('show');
+  /* ca8/2026-12-01 (Tanner): every sheet opens at the TOP — the card is the
+     scrolling element and kept the last sheet's offset, so a detail opened
+     at its bottom with the animal's name above the fold. */
+  $('modal-card').scrollTop = 0;
 }
 function closeModal() { $('modal').classList.remove('show'); }
 function confirmModal(title, body, okLabel, onOk) {
@@ -8766,6 +8770,7 @@ function loPhotoURL(p) {
 function showModal2(html) {
   $('modal2-card').innerHTML = html;
   $('modal2').classList.add('show');
+  $('modal2-card').scrollTop = 0; /* 2026-12-01: same open-at-the-top rule as showModal */
 }
 function closeModal2() { $('modal2').classList.remove('show'); }
 function confirmModal2(title, body, okLabel, onOk) {
