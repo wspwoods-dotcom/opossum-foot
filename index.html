@@ -365,6 +365,16 @@
         <p class="dim" style="margin-top:8px">What your trap tags say — many states require your name and address, or a state-issued ID number, on every trap. Kept on this phone only; it shows on the Seasons tab with your state's tag rule.</p>
         <p class="dim" id="settings-home-status" style="margin:12px 0 8px">Not set — the map opens on your trapping state.</p>
         <button class="btn-secondary" id="btn-change-home" type="button">Change home location</button>
+        <!-- i18n (2026-12-01): language — the label names all three languages
+             so a reader in any of them can find the switch. Lives in the
+             Where You Trap card, under Home, always visible. -->
+        <label class="field" for="settings-lang" style="margin-top:12px">Language / Langue / Idioma</label>
+        <select id="settings-lang">
+          <option value="en">English</option>
+          <option value="fr">Français</option>
+          <option value="es">Español</option>
+        </select>
+        <p class="dim" style="margin-top:8px">The app follows this language — interface, guide, and legal notices. Season data stays in its published language.</p>
       </div>
       <!-- Q91 (2026-10-01): Tanner — trap check alerts live in Feature Toggles now. -->
       <!-- Q53 home ground now lives in the Where You Trap card (Q90) -->
@@ -1075,6 +1085,7 @@
 <div id="toast"></div>
 
 <script src="vendor/leaflet/leaflet.js"></script>
+<script src="js/i18n.js"></script>
 <script src="js/season-data.js"></script>
 <script src="js/gap-data.js"></script>
 <script src="js/guide-content.js"></script>
