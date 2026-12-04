@@ -297,7 +297,12 @@ select.select-hint { color: var(--faint); }
 /* B26: two clear choices side by side — cancel rides inline, no dedicated row. */
 /* Q132 (2026-10-01): Tanner — "Set home here" centers on the screen; the
    cancel × pins to the right edge of the button row. */
-#home-bar .home-bar-actions { display: flex; align-items: center; justify-content: center; width: 100%; position: relative; }
+/* ir (2026-12-03, Tanner field): the cancel x rides the bar's right
+   edge; the actions row (and the city wrap below) reserve 56px on the
+   right so the x never sits on a Go button. btn-home-ok keeps its
+   screen-centre with an equal left margin. */
+#home-bar .home-bar-actions { display: flex; align-items: center; justify-content: center; width: 100%; position: relative; padding-right: 56px; box-sizing: border-box; }
+#home-bar #btn-home-ok { margin-left: 56px; }
 #home-bar .home-bar-actions .btn-ghost { position: absolute; right: 0; margin-left: 0; }
 .mflow { display: flex; flex-direction: column; gap: 10px; margin-top: 14px; }
 .mflow-btn { width: 100%; min-height: 56px; font-size: 17px; border-radius: 14px;
@@ -321,7 +326,7 @@ select.select-hint { color: var(--faint); }
    Go in ONE row at one height, the row the same width as the city field
    under it, both rows aligned. The cancel × wears the standard close
    treatment (the sheet ×: no border, no gold outline). */
-.home-jump-row { display: flex; gap: 8px; width: min(320px, 86vw); flex: 0 0 auto; }
+.home-jump-row { display: flex; gap: 8px; width: min(320px, 100%); flex: 0 0 auto; }
 #home-bar .zip-jump { flex: 1; width: auto; height: var(--tap); box-sizing: border-box; }
 #home-bar #btn-home-zip { height: var(--tap); min-height: var(--tap); flex: 0 0 auto; }
 #home-bar #btn-home-cancel { position: absolute; right: 0; top: 50%; transform: translateY(-50%); }
@@ -1623,8 +1628,13 @@ body.placing #route-back-chip { display: none; }
 #track-stats { font-variant-numeric: tabular-nums; }
 
 /* ===== Q186/Q187 (2026-10-18): city jump + locating state ===== */
-.home-city-row { width: min(320px, 86vw); margin: 0 auto; position: relative; display: flex; justify-content: center; }
-.city-jump { width: 100%; height: var(--tap); box-sizing: border-box; padding: 7px 11px; font-size: 15px; border-radius: 9px; border: 1px solid var(--line); background: #10150c; color: #fff; }
+/* ir: the city wrap mirrors the actions row's right reservation
+   so the town row shares the ZIP row's geometry exactly; the row now
+   carries its own Go button beside the field. */
+.home-city-wrap { width: 100%; padding-right: 56px; box-sizing: border-box; display: flex; justify-content: center; }
+.home-city-row { width: min(320px, 100%); margin: 0; position: relative; display: flex; gap: 8px; }
+#home-bar #btn-home-city { height: var(--tap); min-height: var(--tap); flex: 0 0 auto; }
+.city-jump { flex: 1; width: auto; min-width: 0; height: var(--tap); box-sizing: border-box; padding: 7px 11px; font-size: 15px; border-radius: 9px; border: 1px solid var(--line); background: #10150c; color: #fff; }
 .city-matches { position: absolute; top: calc(100% + 4px); left: 0; width: 100%; background: #10150c; border: 1px solid var(--line); border-radius: 10px; overflow: hidden; z-index: 700; box-shadow: 0 8px 22px rgba(0,0,0,.5); }
 .city-match { display: block; width: 100%; text-align: left; padding: 10px 12px; font-size: 15.5px; background: none; border: none; border-bottom: 1px solid rgba(255,255,255,.08); color: #fff; cursor: pointer; }
 .city-match:last-child { border-bottom: none; }
