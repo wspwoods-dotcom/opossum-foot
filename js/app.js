@@ -61,7 +61,7 @@ var STATES = [
   { code: "WY", name: "Wyoming", file: "wyoming-2026-27.json", provisional: false }
 ];
 var REMINDER_LINE = t('reminder.line'); /* i18n: follows the app language; refreshed by applyLanguage */
-var APP_VERSION = 'beta 0.1 · build 2026-12-03iq';
+var APP_VERSION = 'beta 0.1 · build 2026-12-03ir';
 /* Demo mode (?demo=1): seeds fictional data on a FRESH install only, for
    screenshots and in-person demos. Never touches existing data. */
 var DEMO = /[?&]demo=1\b/.test(location.search);
@@ -12256,6 +12256,7 @@ function wireUp() {
   $('btn-home-cancel').onclick = cancelHomePick;
   /* Tanner 2026-10-07: ZIP jump in the home picker. */
   $('btn-home-zip').onclick = homeZipJump;
+  $('btn-home-city').onclick = homeCitySubmit;
   $('home-zip').addEventListener('keydown', function (ev) {
     if (ev.key === 'Enter') { ev.preventDefault(); homeZipJump(); }
   });
