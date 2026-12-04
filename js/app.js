@@ -61,7 +61,7 @@ var STATES = [
   { code: "WY", name: "Wyoming", file: "wyoming-2026-27.json", provisional: false }
 ];
 var REMINDER_LINE = t('reminder.line'); /* i18n: follows the app language; refreshed by applyLanguage */
-var APP_VERSION = 'beta 0.1 · build 2026-12-01ip';
+var APP_VERSION = 'beta 0.1 · build 2026-12-03iq';
 /* Demo mode (?demo=1): seeds fictional data on a FRESH install only, for
    screenshots and in-person demos. Never touches existing data. */
 var DEMO = /[?&]demo=1\b/.test(location.search);
@@ -3051,7 +3051,10 @@ function homeZipJump() {
   if (z.length < 5) { toast('Type a 5-digit ZIP.'); return; }
   var ll = (typeof zipLookup === 'function') ? zipLookup(z) : null;
   if (!ll) { toast('That ZIP is not on the list — drag the map instead.'); return; }
-  if (map) map.setView([ll.lat, ll.lng], Math.min(map.getZoom(), 11));
+  /* iq: same zoom clamp as homeCityJump — the old line kept the
+     current zoom, so from a wide view the "jump" re-centred without
+     ever arriving anywhere (the Canada build's ca11 postal fix). */
+  if (map) map.setView([ll.lat, ll.lng], Math.min(Math.max(map.getZoom(), 11), 12));
   $('home-bar-prompt').textContent = t('home.jumped', { place: z });
   toast('Jumped to ZIP ' + z + '.');
 }
@@ -3103,6 +3106,44 @@ function homeCityJump(c) {
   var inp = $('home-city'); if (inp) inp.value = c[0] + ', ' + c[1];
   $('home-bar-prompt').textContent = t('home.jumped', { place: c[0] + ', ' + c[1] });
   toast('Jumped to ' + c[0] + ', ' + c[1] + '.');
+}
+/* iq (2026-12-03): Enter on the town box is a real submit, not just a
+   second run of the bundled matcher. A bundled hit jumps as before; a
+   miss falls back to a forward lookup on Nominatim (the same keyless
+   provider the reverse lookups use), scoped to the active state, and
+   a true miss says so — typed text is never a silent dead end. The
+   bundled list stays the offline first try; the fallback needs a
+   connection. (Ported from Canada ca11.) */
+function homeCitySubmit() {
+  var inp = $('home-city');
+  if (!inp) return;
+  var q = (inp.value || '').trim();
+  var ms = cityMatches(q);
+  if (ms.length) { homeCityJump(ms[0]); return; }
+  if (q.length < 2) { toast(t('home.city.notfound')); return; }
+  homeCityGeocode(q);
+}
+function homeCityGeocode(q) {
+  var code = ((typeof activeStateCode === 'function' && activeStateCode()) || (Store.data && Store.data.state) || '').toUpperCase();
+  var stateName = '';
+  for (var i = 0; i < STATES.length; i++) if (STATES[i].code === code) { stateName = STATES[i].name; break; }
+  toast(t('home.city.looking', { place: q }));
+  function attempt(query) {
+    var url = 'https://nominatim.openstreetmap.org/search?format=jsonv2&limit=1&countrycodes=us&q=' +
+      encodeURIComponent(query);
+    return fetch(url, { headers: { 'Accept': 'application/json' } }).then(function (r) { return r.json(); }).then(function (j) {
+      if (j && j.length && isFinite(parseFloat(j[0].lat)) && isFinite(parseFloat(j[0].lon))) {
+        return { lat: parseFloat(j[0].lat), lng: parseFloat(j[0].lon) };
+      }
+      return null;
+    }).catch(function () { return null; });
+  }
+  attempt(q + (stateName ? ', ' + stateName : '') + ', United States').then(function (hit) {
+    return hit || attempt(q + ', United States');
+  }).then(function (hit) {
+    if (hit) homeCityJump([q, code || stateName, hit.lat, hit.lng]);
+    else toast(t('home.city.notfound'));
+  });
 }
 function placeHomePin(latlng) {
   if (!map) return;
@@ -12221,11 +12262,7 @@ function wireUp() {
   /* Q186: city jump in the home picker (bundled city list, offline). */
   $('home-city').addEventListener('input', renderCityMatches);
   $('home-city').addEventListener('keydown', function (ev) {
-    if (ev.key === 'Enter') {
-      ev.preventDefault();
-      var ms = cityMatches(this.value);
-      if (ms.length) homeCityJump(ms[0]);
-    }
+    if (ev.key === 'Enter') { ev.preventDefault(); homeCitySubmit(); }
   });
   /* Q53: change home from Settings — re-settable, never permanent. */
   $('btn-change-home').onclick = function () { switchTab('map'); startHomePick(); };
