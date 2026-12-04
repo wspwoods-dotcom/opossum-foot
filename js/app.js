@@ -15,7 +15,7 @@ var STATES = [
   { code: "AR", name: "Arkansas", file: "arkansas-2026-27.json", provisional: false },
   { code: "CA", name: "California", file: "california-2026-27.json", provisional: false },
   { code: "CO", name: "Colorado", file: "colorado-2026-27.json", provisional: false },
-  { code: "CT", name: "Connecticut", file: "connecticut-2026-27.json", provisional: true },
+  { code: "CT", name: "Connecticut", file: "connecticut-2026-27.json", provisional: false },
   { code: "DE", name: "Delaware", file: "delaware-2026-27.json", provisional: false },
   { code: "FL", name: "Florida", file: "florida-2026-27.json", provisional: false },
   { code: "GA", name: "Georgia", file: "georgia-2026-27.json", provisional: false },
@@ -61,7 +61,7 @@ var STATES = [
   { code: "WY", name: "Wyoming", file: "wyoming-2026-27.json", provisional: false }
 ];
 var REMINDER_LINE = t('reminder.line'); /* i18n: follows the app language; refreshed by applyLanguage */
-var APP_VERSION = 'beta 0.1 · build 2026-12-04is';
+var APP_VERSION = 'beta 0.1 · build 2026-12-04it';
 /* Demo mode (?demo=1): seeds fictional data on a FRESH install only, for
    screenshots and in-person demos. Never touches existing data. */
 var DEMO = /[?&]demo=1\b/.test(location.search);
@@ -557,6 +557,32 @@ function locSpecies(sp) { return sp; }
 function spName(sp) { return sp ? (sp.domestic ? t('species.domestic') : sp.common_name) : ''; }
 function findLocSpecies(name) { return findSpecies(name); }
 function locStateSpecies() { return stateSpecies(); }
+/* it (2026-12-04, sweep D2/D7): the Catch/log picker must not offer rows
+ * that are not catchable animals. Two shapes, both identified from the
+ * data itself: (1) a closed area/unit TWIN of a base entry — its name is
+ * the base name plus a parenthetical, it is closed, and it carries no
+ * season rows (AK/MT/ID/NV closure variants); (2) a placeholder/umbrella
+ * row that is a state's ONLY entry (HI's notice, CA's catch-all). Both
+ * stay in Seasons, where they belong; neither may be logged as a catch.
+ * Real closed species (jaguar, lynx, kit fox…) have no base twin and are
+ * not sole entries, so they stay loggable — the app warns, it does not
+ * forbid. findSpecies() still resolves the excluded names, so catches
+ * logged under them before this fix keep their History/Scorecard rows. */
+function catchPickerSpecies() {
+  var d = stateData();
+  if (!d) return [];
+  var spp = d.species || [];
+  var names = {};
+  spp.forEach(function (s) { names[s.common_name] = true; });
+  var base = spp.filter(function (sp) {
+    if (sp.season_status !== 'closed' || (sp.seasons && sp.seasons.length)) return true;
+    var m = /^(.*?)\s*\([^)]*\)\s*$/.exec(sp.common_name || '');
+    if (m && names[m[1]]) return false;   /* area/unit twin of a base entry */
+    if (spp.length === 1) return false;   /* a state's sole entry is a notice, not an animal */
+    return true;
+  });
+  return base.concat([DOMESTIC_ANIMAL]);
+}
 function dispSpeciesName(name) { var sp = findLocSpecies(name); return sp ? spName(sp) : name; }
 
 /* ================= 4. SEASON DATA ================= */
@@ -709,6 +735,25 @@ var SPECIES_ICONS = {
   'Sea otter': 'sea-otter',
   'Flying squirrel': 'northern-flying-squirrel',
   'Squirrel and marmot (red, flying, and ground (parka) squirrels; marmots and woodchucks)': 'marmot',
+  /* Class B (2026-12-04 icon audit): animals that had no art in either
+   * tree; new silhouettes drawn in the set's format and approved by
+   * Tanner (coatimundi and armadillo flattened to plain silhouettes;
+   * the ringtail keeps its tail bands, on the raccoon precedent). */
+  'Armadillo': 'armadillo',
+  'Black-tailed jackrabbit': 'black-tailed-jackrabbit',
+  'Coatimundi': 'coatimundi',
+  'Cottontail rabbit': 'cottontail-rabbit',
+  'Jaguar': 'jaguar',
+  'Kit fox': 'kit-fox',
+  'North American porcupine': 'porcupine',
+  'Porcupine': 'porcupine',
+  'Nutria': 'nutria',
+  'Ocelot': 'ocelot',
+  'Pika': 'pika',
+  'Ring-tailed cat': 'ringtail',
+  'Ringtail': 'ringtail',
+  'Round-tailed muskrat': 'round-tailed-muskrat',
+  'White-tailed jackrabbit': 'white-tailed-jackrabbit',
 };
 function speciesIcon(name, cls) {
   var slug = SPECIES_ICONS[name];
@@ -3140,7 +3185,11 @@ function cityMatches(q) {
      tier, the user's own state comes first, then largest population
      (CITYDB is pre-sorted by population) — a trapper typing "jefferson"
      in Iowa means Jefferson, Iowa, not Jefferson City. */
-  var home = ((Store.data && Store.data.state) || '').toUpperCase();
+  /* it (2026-12-04, sweep D1): rank by the ACTIVE LINE's state, falling
+     back to Store.data.state — mirroring the Canada tree. Onboarding
+     stores the pick on the line only, so the old line read a state that
+     was never written and own-state ranking never engaged. */
+  var home = ((typeof activeStateCode === 'function' && activeStateCode()) || (Store.data && Store.data.state) || '').toUpperCase();
   var exact = [], starts = [], contains = [];
   for (var i = 0; i < CITYDB.length; i++) {
     var c = CITYDB[i], n = c[0].toLowerCase();
@@ -5142,7 +5191,7 @@ function renderSpeciesList(filter) {
   var box = $('log-species-list');
   if (!d) { box.innerHTML = '<p class="dim">' + esc(t('seasons.nodata')) + '</p>'; return; }
   var q = (filter || '').toLowerCase();
-  var list = sortSpeciesAlpha(locStateSpecies().filter(function (sp) {
+  var list = sortSpeciesAlpha(catchPickerSpecies().filter(function (sp) {
     return !q || sp.common_name.toLowerCase().indexOf(q) !== -1 ||
       spName(sp).toLowerCase().indexOf(q) !== -1 ||
       (sp.scientific_name || '').toLowerCase().indexOf(q) !== -1 ||
