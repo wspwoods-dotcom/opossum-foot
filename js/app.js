@@ -61,7 +61,7 @@ var STATES = [
   { code: "WY", name: "Wyoming", file: "wyoming-2026-27.json", provisional: false }
 ];
 var REMINDER_LINE = t('reminder.line'); /* i18n: follows the app language; refreshed by applyLanguage */
-var APP_VERSION = 'beta 0.1 · build 2026-12-03ir';
+var APP_VERSION = 'beta 0.1 · build 2026-12-04is';
 /* Demo mode (?demo=1): seeds fictional data on a FRESH install only, for
    screenshots and in-person demos. Never touches existing data. */
 var DEMO = /[?&]demo=1\b/.test(location.search);
@@ -636,7 +636,79 @@ var SPECIES_ICONS = {
   'Gray (timber) wolf': 'wolf',
   'Spotted skunk (civet cat)': 'spotted-skunk',
   'North American river otter': 'otter',
-  'Bobcat': 'bobcat'
+  'Bobcat': 'bobcat',
+  /* Variant wordings of the 16 originals (2026-12-04 icon audit, Class A):
+   * the same animals under other states' regulation names. Grouped entries
+   * take the family icon, following the Canada tree's precedent. */
+  'American beaver (closed areas)': 'beaver',
+  'American beaver (closure areas)': 'beaver',
+  'Beaver': 'beaver',
+  'Cascade red fox': 'red-fox',
+  'Fox': 'red-fox',
+  'Fox (all species)': 'red-fox',
+  'Foxes (all species)': 'red-fox',
+  'Red fox (includes all color phases found in Idaho)': 'red-fox',
+  'Red fox (including cross, black, and silver color phases)': 'red-fox',
+  'Gray wolf': 'wolf',
+  'Gray wolf (Deckard Flats to Trail Creek closure area)': 'wolf',
+  'Gray wolf (inside Wolf Trophy Game Management Area)': 'wolf',
+  'Gray wolf (outside Wolf Trophy Game Management Area)': 'wolf',
+  'Gray wolf (public land, Units 48-49)': 'wolf',
+  'Mexican gray wolf': 'wolf',
+  'Mexican wolf': 'wolf',
+  'Groundhog': 'groundhog',
+  'Woodchuck': 'groundhog',
+  'Woodchuck (Groundhog)': 'groundhog',
+  'Woodchuck (groundhog)': 'groundhog',
+  'Least weasel': 'weasel',
+  'Long-tailed weasel': 'weasel',
+  'Short-tailed weasel': 'weasel',
+  'Short-tailed weasel (ermine)': 'weasel',
+  'Weasel (Least and Long-tailed)': 'weasel',
+  'Weasel (least and short-tailed)': 'weasel',
+  'Weasel (least, short-tailed/ermine, long-tailed)': 'weasel',
+  'Weasels (all species)': 'weasel',
+  'Mink': 'mink',
+  'North American river otter (closure areas)': 'otter',
+  'River otter': 'otter',
+  'River otter (closed counties)': 'otter',
+  'Opossum': 'opossum',
+  'Badger': 'badger',
+  'Skunk': 'striped-skunk',
+  'Skunk (all species)': 'striped-skunk',
+  'Skunks (all species)': 'striped-skunk',
+  'Spotted skunk': 'spotted-skunk',
+  'Western spotted skunk': 'spotted-skunk',
+  /* Animals whose finished art was ported from the Canada tree
+   * (2026-12-04 icon audit, Class P). NV 'Kit fox (swift fox)' follows its
+   * scientific name (Vulpes velox = swift fox), per the audit. */
+  'Fisher': 'fisher',
+  'Fisher (closed FMUs)': 'fisher',
+  'Canada lynx': 'lynx',
+  'Lynx': 'lynx',
+  'American marten': 'marten',
+  'American marten (Kuiu Island)': 'marten',
+  'American marten (closed areas)': 'marten',
+  'Marten': 'marten',
+  'Pacific marten': 'marten',
+  'Pine marten': 'marten',
+  'Cougar': 'cougar',
+  'Mountain lion': 'cougar',
+  'Mountain lion (Unit 2)': 'cougar',
+  'Mountain lion (cougar)': 'cougar',
+  'Wolverine': 'wolverine',
+  'Wolverine (Unit 10)': 'wolverine',
+  'Black-footed ferret': 'black-footed-ferret',
+  'Kit fox (swift fox)': 'swift-fox',
+  'Swift fox': 'swift-fox',
+  'Arctic fox (white and blue color phases)': 'arctic-fox',
+  'Black bear': 'black-bear',
+  'Red squirrel': 'red-squirrel',
+  'Gray squirrel': 'gray-squirrel',
+  'Snowshoe hare': 'snowshoe-hare',
+  'Sea otter': 'sea-otter',
+  'Flying squirrel': 'northern-flying-squirrel',
+  'Squirrel and marmot (red, flying, and ground (parka) squirrels; marmots and woodchucks)': 'marmot',
 };
 function speciesIcon(name, cls) {
   var slug = SPECIES_ICONS[name];
