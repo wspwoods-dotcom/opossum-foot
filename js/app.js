@@ -61,7 +61,7 @@ var STATES = [
   { code: "WY", name: "Wyoming", file: "wyoming-2026-27.json", provisional: false }
 ];
 var REMINDER_LINE = t('reminder.line'); /* i18n: follows the app language; refreshed by applyLanguage */
-var APP_VERSION = 'beta 0.1 · build 2026-12-04it';
+var APP_VERSION = 'beta 0.1 · build 2026-12-06iu';
 /* Demo mode (?demo=1): seeds fictional data on a FRESH install only, for
    screenshots and in-person demos. Never touches existing data. */
 var DEMO = /[?&]demo=1\b/.test(location.search);
@@ -5218,6 +5218,7 @@ function renderSpeciesList(filter) {
         return;
       }
       logSpecies = this.getAttribute('data-sp');
+      hideLogFormError(); /* iu (2026-12-06): a pick answers 'Pick a species first.' — clear the stale error */
       renderSpeciesList($('log-species-search').value);
       renderLogWarnings();
       updateLogTagSection(); /* gw: the Tag section follows the picked species */
