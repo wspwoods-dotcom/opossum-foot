@@ -61,7 +61,7 @@ var STATES = [
   { code: "WY", name: "Wyoming", file: "wyoming-2026-27.json", provisional: false }
 ];
 var REMINDER_LINE = t('reminder.line'); /* i18n: follows the app language; refreshed by applyLanguage */
-var APP_VERSION = 'beta 0.1 · build 2026-12-09iw';
+var APP_VERSION = 'beta 0.1 · build 2026-12-09ix';
 /* Demo mode (?demo=1): seeds fictional data on a FRESH install only, for
    screenshots and in-person demos. Never touches existing data. */
 var DEMO = /[?&]demo=1\b/.test(location.search);
@@ -1460,27 +1460,17 @@ function renderCatchAlertsToggle() {
 /* ---- feature toggles ---- */
 function applyFeatureToggles() {
   var vOn = Store.data.voiceOn !== false;
-  ['btn-voice-setnotes', 'voice-setnotes-preview', 'btn-voice-lognotes', 'voice-lognotes-preview',
-   'btn-se-memo', 'se-memos-label', 'se-memos', 'setform-memos',
+  ['btn-se-memo', 'se-memos-label', 'se-memos', 'setform-memos',
    'sd-memos-label', 'sd-memos',
    'sd-notes-head', 'sd-notes'].forEach(function (id) {
     var el = $(id);
     if (el) el.style.display = vOn ? '' : 'none';
   });
-  /* ga: in the installed iPhone app the Voice → notes buttons cannot listen
-     (Apple blocks dictation there) — they only printed instructions, which
-     Tanner called redundant. Hide the buttons and show the one-line keyboard
-     tip instead. Record memo still works on iPhone and stays. */
-  if (isIOSPWA()) {
-    ['btn-voice-setnotes', 'voice-setnotes-preview', 'btn-voice-lognotes', 'voice-lognotes-preview'].forEach(function (id) {
-      var el = $(id);
-      if (el) el.style.display = 'none';
-    });
-  }
-  ['voice-setnotes-tip', 'voice-lognotes-tip'].forEach(function (id) {
-    var el = $(id);
-    if (el) el.style.display = (vOn && isIOSPWA()) ? '' : 'none';
-  });
+  /* 2026-11-24 (Tanner): the Voice → notes buttons are gone everywhere —
+     keyboard dictation does the job; the notes sections carry the
+     keyboard-mic tip as plain text. Record memo (MediaRecorder) stays
+     and is what the voice toggle governs now. (Ported from the US
+     store build 2026-12-09.) */
   var lt = lineTabs();
   TOGGLEABLE_TABS.forEach(function (k) {
     var tab = document.querySelector('#tabbar button[data-tab="' + k + '"]');
@@ -2324,26 +2314,15 @@ function showCoords() { return !!Store.data.showCoords; }
 function fmtCoords(lat, lng) {
   return Number(lat).toFixed(5) + ', ' + Number(lng).toFixed(5);
 }
-function copyCoordsText(t) {
-  function done() { toast('Coordinates copied'); }
-  if (navigator.clipboard && navigator.clipboard.writeText) {
-    navigator.clipboard.writeText(t).then(done, function () { copyCoordsFallback(t, done); });
-  } else copyCoordsFallback(t, done);
-}
-function copyCoordsFallback(t, done) {
-  var ta = document.createElement('textarea');
-  ta.value = t;
-  ta.style.position = 'fixed'; ta.style.opacity = '0';
-  document.body.appendChild(ta);
-  ta.select();
-  try { document.execCommand('copy'); done(); } catch (e) { toast('Copy failed — long-press to copy'); }
-  document.body.removeChild(ta);
-}
+/* 2026-11-25 (Tanner): NO tap-to-copy coordinates — a silently copied
+   coordinate could be pasted somewhere unknowingly and disclose a trap
+   location. The footers are plain read-only text now: no click handler,
+   no clipboard write, no "Copied" toast. (Ported from the US store
+   build 2026-12-09 — the ruling was executed there only.) */
 function wireCoordsBottom(id, text) {
   var el = $(id);
   if (!el) return;
   el.textContent = text;
-  el.onclick = function () { copyCoordsText(text); };
 }
 /* Read the rows back: trimmed, empties dropped, dupes collapsed
    case-insensitively so "Fox urine" twice scores once. */
@@ -4114,8 +4093,6 @@ function openSetForm(coords, setId) {
     return { id: e.id, text: e.text, date: e.date || '', at: e.at || 0 };
   }) : [];
   renderFormNoteEntries();
-  $('voice-setnotes-preview').classList.remove('show');
-  $('voice-setnotes-preview').innerHTML = '';
   /* Q71: edit mode keeps full photo + memo control on the form itself —
      the read-only summary no longer carries the pickers. */
   pendingSetPhotos = [];
@@ -5027,8 +5004,6 @@ function openLogSheet(setId) {
   setLogEventType('catch');
   hideLogFormError();
   $('log-warnings').innerHTML = '';
-  $('voice-lognotes-preview').classList.remove('show');
-  $('voice-lognotes-preview').innerHTML = '';
   renderSpeciesList('');
   openSheet('sheet-log');
 }
@@ -5555,77 +5530,11 @@ function quickEmptyCheck() {
 
 /* ================= 9. VOICE ================= */
 /* --- transcribe-first speech recognition --- */
-/* B10: iOS gives an installed web app no working speech recognition (Apple
-   reserves voice typing for the keyboard mic) — say so up front instead of
-   failing silently behind a dead button. */
-function isIOSPWA() {
-  var ua = navigator.userAgent || '';
-  var ios = /iPad|iPhone|iPod/.test(ua) ||
-    (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
-  var standalone = (navigator.standalone === true) ||
-    (window.matchMedia && window.matchMedia('(display-mode: standalone)').matches);
-  return !!(ios && standalone);
-}
-var Voice = {
-  rec: null, listening: false,
-  supported: function () {
-    return ('SpeechRecognition' in window) || ('webkitSpeechRecognition' in window);
-  },
-  start: function (previewEl, onUse) {
-    var self = this;
-    if (isIOSPWA()) {
-      previewEl.classList.add('show');
-      previewEl.innerHTML = '<div class="dim">' + esc(t('voice.ios')) + '</div>';
-      return;
-    }
-    if (!this.supported()) { toast('Voice entry is not supported in this browser.'); return; }
-    if (this.listening) { this.stop(); return; }
-    var Ctor = window.SpeechRecognition || window.webkitSpeechRecognition;
-    var rec = new Ctor();
-    rec.lang = speechLang(); /* ca9 */
-    rec.interimResults = true;
-    rec.continuous = true;
-    var finalText = '';
-    previewEl.classList.add('show');
-    previewEl.innerHTML = '<div><span class="rec-indicator"></span><strong>' + esc(t('voice.listening')) + '</strong></div><div class="vp-text dim" style="margin-top:8px"></div>';
-    var textEl = previewEl.querySelector('.vp-text');
-    rec.onresult = function (e) {
-      var interim = '';
-      for (var i = e.resultIndex; i < e.results.length; i++) {
-        if (e.results[i].isFinal) finalText += e.results[i][0].transcript + ' ';
-        else interim += e.results[i][0].transcript;
-      }
-      textEl.textContent = (finalText + interim).trim() || '…';
-    };
-    rec.onerror = function () {
-      self.listening = false;
-      previewEl.innerHTML = '<div class="dim">' + esc(t('voice.need')) + '</div>';
-    };
-    rec.onend = function () {
-      self.listening = false;
-      var heard = finalText.trim();
-      if (heard) {
-        previewEl.innerHTML = '<div><strong>' + esc(t('voice.heard')) + '</strong></div><div style="margin:8px 0">“' + esc(heard) + '”</div>' +
-          '<div class="btn-row"><button class="btn-small btn-secondary" id="vp-use" type="button">' + esc(t('voice.use')) + '</button>' +
-          '<button class="btn-small btn-ghost" id="vp-drop" type="button">' + esc(t('common.discard')) + '</button></div>';
-        $('vp-use').onclick = function () { onUse(heard); previewEl.classList.remove('show'); previewEl.innerHTML = ''; };
-        $('vp-drop').onclick = function () { previewEl.classList.remove('show'); previewEl.innerHTML = ''; };
-      } else if (self.listening === false && !previewEl.querySelector('#vp-use')) {
-        previewEl.innerHTML = '<div class="dim">' + esc(t('voice.none')) + '</div>';
-      }
-    };
-    try {
-      rec.start();
-      this.rec = rec; this.listening = true;
-    } catch (e) {
-      previewEl.innerHTML = '<div class="dim">' + esc(t('voice.couldnot')) + '</div>';
-    }
-  },
-  stop: function () {
-    this.listening = false;
-    try { if (this.rec) this.rec.stop(); } catch (e) { /* noop */ }
-  }
-};
+/* 2026-11-24 (Tanner): the Voice object and its isIOSPWA helper are
+   retired — in-app dictation is gone; the keyboard's mic key is the
+   dictation path, and Record memo (MediaRecorder) never used them.
+   (Ported from the US store build 2026-12-09 — the removal was
+   executed there only.) */
 
 /* --- scorecard helpers (build ah) --- */
 function trapNights(s) {
@@ -5951,25 +5860,12 @@ var Memo = {
       self.recorder = rec; self.recording = true; self.targetSetId = setId;
       self._saving = !!onSaved; /* catch-memo: saveLog waits for the link */
       btn.innerHTML = '<span class="rec-indicator"></span>' + esc(t('memo.stop'));
-      /* live transcription alongside the recording (needs a connection; the
-         audio keeps recording regardless) */
+      /* 2026-11-24 (Tanner): speech recognition retired app-wide with the
+         Voice → notes buttons — memos are audio only; the transcript state
+         stays empty so the save flow's no-transcript path runs. (Ported
+         from the US store build 2026-12-09.) */
       self._transcript = '';
       self._recog = null;
-      if (Voice.supported()) {
-        try {
-          var RCtor = window.SpeechRecognition || window.webkitSpeechRecognition;
-          var rg = new RCtor();
-          rg.lang = speechLang(); /* ca9 */ rg.interimResults = false; rg.continuous = true;
-          rg.onresult = function (ev) {
-            for (var i = ev.resultIndex; i < ev.results.length; i++) {
-              if (ev.results[i].isFinal) self._transcript += ev.results[i][0].transcript + ' ';
-            }
-          };
-          rg.onerror = function () { self._recog = null; /* offline — audio keeps recording */ };
-          rg.start();
-          self._recog = rg;
-        } catch (e) { self._recog = null; }
-      }
     }).catch(function () {
       toast('Microphone permission was denied.');
     });
@@ -12180,14 +12076,10 @@ function showTripModal(lineId, tripId) {
      (hidden when voice is off; on the installed iPhone app it gives way
      to the keyboard-mic tip, the ga rule) and an Add photo button whose
      photos classify as trip photos (kind 'note'). */
-  var tripVoiceBtn = '', tripVoiceTip = '';
-  if (Store.data.voiceOn !== false) {
-    if (isIOSPWA()) {
-      tripVoiceTip = '<p class="dim" id="voice-tripnotes-tip" style="margin:8px 0 0">Tap the <svg viewBox="0 0 24 24" width="12" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true" style="vertical-align:-3px"><rect x="9" y="2.5" width="6" height="11" rx="3"/><path d="M5.5 10.5v1a6.5 6.5 0 0 0 13 0v-1"/><path d="M12 18v3"/></svg> key on your keyboard to dictate a note.</p>';
-    } else {
-      tripVoiceBtn = '<button class="btn-small btn-secondary" id="m-voice-tripnotes" type="button"><img class="bi" src="assets/icons/mic.png" alt="">' + esc(t('form.voicenotes')) + '</button>';
-    }
-  }
+  /* 2026-11-24 (Tanner): the Voice → notes button is gone everywhere —
+     the notes field carries the keyboard-mic tip as plain text instead.
+     (Ported from the US store build 2026-12-09.) */
+  var tripVoiceTip = '<p class="dim" id="voice-tripnotes-tip" style="margin:8px 0 0">Tap the microphone key on your keyboard to dictate a note.</p>';
   showModal(
     '<h3>' + esc(trip ? t('tripform.edit') : t('tripform.log')) + '</h3>' +
     '<label class="field" for="m-trip-date">' + esc(t('tripform.date')) + '</label>' +
@@ -12211,12 +12103,11 @@ function showTripModal(lineId, tripId) {
     '<div class="lic-grid" id="m-trip-photos"></div>' +
     '<label class="field" for="m-trip-notes">Notes <span class="dim">(optional)</span></label>' +
     '<input type="text" id="m-trip-notes" maxlength="80" placeholder="e.g. River bottoms check" value="' + esc(trip ? trip.notes || '' : '') + '">' +
-    /* hm (Q195): the notes row — Voice → notes + Add photo, the same
-       pair the set and log notes sections carry. */
-    '<div class="btn-row" style="margin-top:8px">' + tripVoiceBtn +
+    /* hm (Q195): the notes row — Add photo, the pair the set and log
+       notes sections carry; the voice button retired 2026-11-24. */
+    '<div class="btn-row" style="margin-top:8px">' +
     '<button class="btn-small btn-secondary" id="m-note-photo" type="button"><img class="bi" src="assets/icons/camera.png" alt="">Add a photo</button></div>' +
     tripVoiceTip +
-    '<div class="voice-preview" id="voice-tripnotes-preview"></div>' +
     '<div class="photo-strip" id="m-trip-note-photos" style="margin-top:8px"></div>' +
     '<input type="file" id="m-odo-photo-input" class="hidden-file" accept="image/*">' +
     '<div class="btn-row" style="margin-top:14px"><button class="btn-secondary" id="m-cancel" type="button">Cancel</button>' +
@@ -12245,13 +12136,6 @@ function showTripModal(lineId, tripId) {
   $('m-map-photo').onclick = function () { photoTarget = 'map'; $('m-odo-photo-input').click(); };
   /* hm (Q195): the Notes photo button rides the same shared input. */
   $('m-note-photo').onclick = function () { photoTarget = 'note'; $('m-odo-photo-input').click(); };
-  var tripVnBtn = $('m-voice-tripnotes');
-  if (tripVnBtn) tripVnBtn.onclick = function () {
-    var ta = $('m-trip-notes');
-    Voice.start($('voice-tripnotes-preview'), function (t2) {
-      ta.value = (ta.value ? ta.value.replace(/\s+$/, '') + ' ' : '') + t2;
-    });
-  };
   /* Pending notes photos, thumbnailed in the strip under the Notes
      field — the renderPendingLogPhotos pattern. Tap opens full-size. */
   function renderTripNotePhotos() {
@@ -12557,12 +12441,6 @@ function wireUp() {
   wireSetNameField();
   attachSuggest('sf-missing-detail', 'sf-missing-detail-suggest', 'missingdetail');
   $('sf-date').onchange = function () { updateDateDOW('sf-date', 'sf-date-dow'); };
-  $('btn-voice-setnotes').onclick = function () {
-    var ta = $('sf-notes');
-    Voice.start($('voice-setnotes-preview'), function (t) {
-      ta.value = (ta.value ? ta.value.replace(/\s+$/, '') + ' ' : '') + t;
-    });
-  };
   /* ga: file the composer's text as a dated entry on the set. */
   $('btn-add-note').onclick = function () {
     if (!stageComposerNote()) toast('Nothing to add yet — write the note first.');
@@ -12674,12 +12552,6 @@ function wireUp() {
   /* 2026-11-24 (Tanner, store tree; restored to the betas 2026-12-09):
      OK under Update this set — commits the tag entry, closes, confirms. */
   $('btn-pc-ok').onclick = function () { pcTagWrite(); postCatchSetId = null; closeSheets(); toast('Saved.'); };
-  $('btn-voice-lognotes').onclick = function () {
-    var ta = $('log-notes');
-    Voice.start($('voice-lognotes-preview'), function (t) {
-      ta.value = (ta.value ? ta.value.replace(/\s+$/, '') + ' ' : '') + t;
-    });
-  };
   /* Voice memo on the catch: records to the set's memo store now, and the
      memo id is linked to this catch when it saves. */
   $('btn-log-memo').onclick = function () {
@@ -13037,17 +12909,51 @@ function isStandaloneApp() {
   } catch (e) { /* noop */ }
   return false;
 }
+function isNativeApp() {
+  try {
+    return !!(window.Capacitor && Capacitor.isNativePlatform && Capacitor.isNativePlatform());
+  } catch (e) { return false; }
+}
+/* ix (2026-12-09): the keyboard-era guard for browser contexts, the
+   browser half of the store build's Nov 25–26 shell cure (ported after
+   Tanner's field report: the beta shell collapsed to a strip in the
+   in-app browser with the keyboard open, tab bar stranded over black —
+   the Builds 74/80 + Build 118 failure shape). _appHFull remembers the
+   tallest innerHeight seen at the current width (a rotation resets it
+   via the width change); while a text field holds focus, or a resize
+   reads drastically shorter than that full height, the read is the
+   keyboard's, not the screen's — the shell keeps its full height and
+   the inner panes scroll, per the doctrine: the keyboard is an inset,
+   never a shell resize. The heal hooks below then re-measure on the
+   user's next natural action, so no short read can stick. */
+var _appHFull = 0, _appHFullW = 0;
 function fitAppHeight() {
   try {
-    if (isStandaloneApp()) {
+    /* Keyboard regime (2026-11-25): while the keyboard is open the
+       shell height is FROZEN at its keyboard-closed value (native:
+       js/keyboard.js publishes __ofKbOpen; it calls fitAppHeight
+       again on keyboardWillHide to resync). */
+    if (window.__ofKbOpen) return;
+    if (isStandaloneApp() || isNativeApp()) {
       document.documentElement.classList.add('of-standalone');
       document.documentElement.style.setProperty('--app-h', '100vh');
     } else {
-      document.documentElement.style.setProperty('--app-h', window.innerHeight + 'px');
+      var h = window.innerHeight, w = window.innerWidth;
+      if (w !== _appHFullW) { _appHFull = h; _appHFullW = w; }
+      else if (h > _appHFull) _appHFull = h;
+      var ae = document.activeElement;
+      var typing = !!(ae && (ae.tagName === 'INPUT' || ae.tagName === 'TEXTAREA' || ae.tagName === 'SELECT'));
+      if (_appHFull && (typing || h < _appHFull * 0.75) && h < _appHFull) {
+        /* keyboard-era read: keep the full height */
+        document.documentElement.style.setProperty('--app-h', _appHFull + 'px');
+      } else {
+        document.documentElement.style.setProperty('--app-h', h + 'px');
+      }
     }
   } catch (e) { /* noop */ }
   reportViewport(); /* fj: fill the About diagnostic line with the phone's real numbers */
 }
+window.fitAppHeight = fitAppHeight;
 /* fj (2026-11-14): diagnostic readout for the dead-band below the banner —
    the fh innerHeight fix measures right in headless but the installed PWA
    still shows a ~62pt gap, so stop guessing and read the phone's own numbers:
@@ -13091,6 +12997,13 @@ if (typeof window !== 'undefined') {
   window.addEventListener('resize', fitAppHeight);
   window.addEventListener('orientationchange', fitAppHeight);
   if (window.visualViewport) window.visualViewport.addEventListener('resize', fitAppHeight);
+  /* 2026-11-26 (store build; ported 2026-12-09): self-heal hooks — a
+     stale short --app-h must not survive the user's next natural
+     action. Returning to the app re-measures by design now. */
+  window.addEventListener('focus', fitAppHeight);
+  document.addEventListener('visibilitychange', function () {
+    if (!document.hidden) fitAppHeight();
+  });
 }
 fitAppHeight(); /* set it at parse time too, before first paint */
 
