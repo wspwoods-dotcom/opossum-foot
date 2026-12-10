@@ -1071,6 +1071,13 @@
     </div>
     <div class="sheet-actions">
       <button class="btn-primary" id="btn-pc-update" type="button">Update this set</button>
+      <!-- 2026-11-24 (Tanner): an OK of the same full size directly under
+           Update this set. The tag fields above write through as they
+           change, but nothing on this sheet SAID the entry was kept —
+           OK commits, closes, and confirms with a "Saved" toast.
+           (Built into the store tree 2026-11-24; the betas never got it —
+           restored to both betas 2026-12-09, Tanner's field report.) -->
+      <button class="btn-secondary" id="btn-pc-ok" type="button">OK</button>
     </div>
     <p class="dim">Changes apply to future catches only.</p>
   </div>
