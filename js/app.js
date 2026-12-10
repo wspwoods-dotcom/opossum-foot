@@ -61,7 +61,7 @@ var STATES = [
   { code: "WY", name: "Wyoming", file: "wyoming-2026-27.json", provisional: false }
 ];
 var REMINDER_LINE = t('reminder.line'); /* i18n: follows the app language; refreshed by applyLanguage */
-var APP_VERSION = 'beta 0.1 · build 2026-12-06iu';
+var APP_VERSION = 'beta 0.1 · build 2026-12-09iv';
 /* Demo mode (?demo=1): seeds fictional data on a FRESH install only, for
    screenshots and in-person demos. Never touches existing data. */
 var DEMO = /[?&]demo=1\b/.test(location.search);
@@ -948,6 +948,66 @@ function setCountyBanner(info) {
     $('cb-state').textContent = t('banner.locate');
   }
   fitCountyName();
+  updateSunLine(); /* iv: the sun line follows the same ground */
+}
+
+/* ---- iv (2026-12-09, Tanner): sunrise & sunset under the county
+   banner, figured ON THE PHONE from the location and the date — the
+   standard NOAA solar approximation, good to a couple of minutes,
+   no connection and no lookup service. The anchor is the last GPS fix,
+   else the line's home ground, else where the map is standing. Off in
+   Feature Toggles (Store.data.sunOn) and the line is simply not there.
+   Polar day/night (no rise or no set) hides the line rather than
+   printing a wrong time. */
+function sunTimesFor(lat, lng, date) {
+  var rad = Math.PI / 180;
+  var start = new Date(date.getFullYear(), 0, 0);
+  var doy = Math.floor((date - start) / 86400000);
+  var lngHour = lng / 15;
+  function calc(isRise) {
+    var t = doy + (((isRise ? 6 : 18) - lngHour) / 24);
+    var M = (0.9856 * t) - 3.289;
+    var L = (M + 1.916 * Math.sin(M * rad) + 0.020 * Math.sin(2 * M * rad) + 282.634) % 360;
+    if (L < 0) L += 360;
+    var RA = Math.atan(0.91764 * Math.tan(L * rad)) / rad;
+    if (RA < 0) RA += 360;
+    RA += (Math.floor(L / 90) * 90 - Math.floor(RA / 90) * 90);
+    RA /= 15;
+    var sinDec = 0.39782 * Math.sin(L * rad);
+    var cosDec = Math.cos(Math.asin(sinDec));
+    var cosH = (Math.cos(90.833 * rad) - (sinDec * Math.sin(lat * rad))) / (cosDec * Math.cos(lat * rad));
+    if (cosH > 1 || cosH < -1) return null; /* the sun never rises or never sets today */
+    var H = (isRise ? 360 - Math.acos(cosH) / rad : Math.acos(cosH) / rad) / 15;
+    var T = H + RA - (0.06571 * t) - 6.622;
+    var UT = T - lngHour;
+    UT = ((UT % 24) + 24) % 24;
+    return new Date(Date.UTC(date.getFullYear(), date.getMonth(), date.getDate()) + Math.round(UT * 3600000));
+  }
+  var rise = calc(true), set = calc(false);
+  return (rise && set) ? { rise: rise, set: set } : null;
+}
+function fmtSunTime(d) {
+  try { return d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }); }
+  catch (e) { return d.toTimeString().slice(0, 5); }
+}
+function sunAnchor() {
+  if (typeof lastFix !== 'undefined' && lastFix && isFinite(+lastFix.lat) && isFinite(+lastFix.lng)) {
+    return { lat: +lastFix.lat, lng: +lastFix.lng };
+  }
+  var h = (typeof homeLatLng === 'function') ? homeLatLng() : null;
+  if (h && isFinite(+h.lat) && isFinite(+h.lng)) return { lat: +h.lat, lng: +h.lng };
+  if (typeof map !== 'undefined' && map) { var c = map.getCenter(); return { lat: c.lat, lng: c.lng }; }
+  return null;
+}
+function updateSunLine() {
+  var el = $('cb-sun');
+  if (!el) return;
+  if (!Store.data || Store.data.sunOn === false) { el.hidden = true; el.textContent = ''; return; }
+  var a = sunAnchor();
+  var st = a ? sunTimesFor(a.lat, a.lng, new Date()) : null;
+  if (!st) { el.hidden = true; return; }
+  el.textContent = t('banner.sun', { rise: fmtSunTime(st.rise), set: fmtSunTime(st.set) });
+  el.hidden = false;
 }
 
 /* fq (2026-11-14, Tanner): the county name must shrink to fit on ONE line
@@ -1430,6 +1490,7 @@ function applyFeatureToggles() {
   var wOn = !!Store.data.weatherOn;
   var wchip = $('weather-chip');
   if (wchip) wchip.style.display = wOn ? '' : 'none';
+  updateSunLine(); /* iv: the sun line follows its toggle and the ground */
   if (!wOn && $('sheet-weather') && $('sheet-weather').classList.contains('show')) closeSheets();
   /* Q8 + gb (2026-11-15): the mileage toggle stops NEW recording — it no
      longer hides records already made. The CSV export stays while any line
@@ -10890,7 +10951,7 @@ function switchTab(name) {
   /* Q100 (2026-10-01): Tanner — every tab opens at the top too. */
   var psc = $('pane-' + name).querySelector('.scroll');
   if (psc) psc.scrollTop = 0;
-  if (name === 'map') { initMap(); updateWeatherChip(); refreshMarkers(); } /* Q17: marker wind refresh on open */
+  if (name === 'map') { initMap(); updateWeatherChip(); refreshMarkers(); updateSunLine(); } /* Q17: marker wind refresh on open */
   if (name === 'history') renderHistory();
   if (name === 'settings') { renderExportDimChips(); renderExportFilterBar(); renderSettingsHome(); refreshPurge(); } /* Q53: home status */
   if (name === 'reports') { renderExportDimChips(); renderExportFilterBar(); } /* Q231: the filters live on the Reports tab now — draw them when it opens, not only after a Settings visit */
@@ -11382,6 +11443,16 @@ function enterMain() {
     Store.save(); refreshMarkers();
     toast(this.checked ? 'Wind arrows are on.' : 'Wind arrows are off.');
   };
+  /* iv: sunrise & sunset toggle — app-wide, default on. */
+  var sunBox = $('settings-sun');
+  if (sunBox) {
+    sunBox.checked = Store.data.sunOn !== false;
+    sunBox.onchange = function () {
+      Store.data.sunOn = this.checked;
+      Store.save(); applyFeatureToggles();
+      toast(this.checked ? 'Sunrise & sunset are on.' : 'Sunrise & sunset are off.');
+    };
+  }
   /* gn: my trap tag — plain text, saved like every other setting; shown
      back on the Seasons tab beside the state's trap-tag rule. */
   var tagInput = $('settings-traptag');
@@ -11628,6 +11699,7 @@ function buildGuideTOC() {
     Store.data.mileageOn = true; /* Q8 */
     Store.data.tagRecordsOn = true; /* gw */
     Store.data.rulerOn = true; /* fy */
+    Store.data.sunOn = true; /* iv */
     /* Q14/Q62: tab reset is per-line — restores all five toggleable tabs on the active line. */
     var l = activeLine();
     if (l) l.tabs = { history: true, scorecard: true, seasons: true, licenses: true, totals: true };
@@ -11638,6 +11710,7 @@ function buildGuideTOC() {
     var tgcb = $('settings-tagrecords'); if (tgcb) tgcb.checked = true;
     renderMyTags(); /* gw: reset restores the My Tags section too */
     var rcb = $('settings-ruler'); if (rcb) rcb.checked = true;
+    var scb = $('settings-sun'); if (scb) scb.checked = true; /* iv */
     renderTabToggles();
     sfKeys.forEach(function (key) { var cb = $('settings-sf-' + key); if (cb) cb.checked = true; });
     applyFeatureToggles(); applySetFieldToggles();
