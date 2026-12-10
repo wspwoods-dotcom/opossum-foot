@@ -249,6 +249,9 @@ select.select-hint { color: var(--faint); }
 #county-banner .cb-text { flex: 1 1 auto; min-width: 0; text-align: center; }
 #county-banner .cb-county { font-size: 22px; font-weight: 800; letter-spacing: 1.5px; text-transform: uppercase; white-space: nowrap; }
 #county-banner .cb-state { font-size: 13px; color: var(--muted); letter-spacing: 2px; text-transform: uppercase; margin-top: 1px; }
+/* iv: sunrise/sunset line under the county name — quieter than the
+   state line, same letterspaced dress. */
+#county-banner .cb-sun { font-size: 12px; color: var(--muted); letter-spacing: 1.5px; text-transform: uppercase; margin-top: 2px; white-space: nowrap; }
 #county-banner.unknown .cb-county { color: var(--faint); font-size: 16px; letter-spacing: .5px; }
 
 /* ---------- active trap line bar (persistent) ---------- */
