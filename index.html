@@ -72,6 +72,10 @@
     <div class="cb-text">
       <div class="cb-county" id="cb-county">County unknown</div>
       <div class="cb-state" id="cb-state">Tap the crosshair to locate</div>
+      <!-- iv (2026-12-09, Tanner): sunrise/sunset for the day, under the
+           county line — computed on the phone from the location and the
+           date, no connection needed. Toggleable in Feature Toggles. -->
+      <div class="cb-sun" id="cb-sun" hidden></div>
     </div>
     <span class="smb-chip smb-chip-ktp"><img src="assets/sponsors/kansas-trapline.png" alt="Kansas Trapline Products"></span>
   </div>
@@ -424,6 +428,10 @@
         <p class="dim" style="margin:-6px 0 10px">Shows current conditions and the next 12 hours on the map chip, and attaches the weather to new sets and catches on its own. Sends your coordinates to Open-Meteo for the forecast — needs a connection.</p>
         <label class="checkline"><input type="checkbox" id="settings-windarrows"> Wind arrows on set pins</label>
         <p class="dim" style="margin:-6px 0 10px">A small arrow at the edge of each set pin points downwind — the way your scent carries. Arrows show when you're zoomed in close, and use live wind when you're online.</p>
+        <!-- iv (2026-12-09, Tanner): sunrise & sunset under the county
+             banner — figured on the phone from the location and the date. -->
+        <label class="checkline"><input type="checkbox" id="settings-sun" checked> Sunrise &amp; sunset</label>
+        <p class="dim" style="margin:-6px 0 10px">Shows today's sunrise and sunset under the county name at the top of the screen, figured from your location and the date — no connection needed. Off takes the line away.</p>
         <button class="btn-secondary" id="btn-features-reset" type="button">Reset features to defaults</button>
         </div>
       </div>
