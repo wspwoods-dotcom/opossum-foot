@@ -61,7 +61,7 @@ var STATES = [
   { code: "WY", name: "Wyoming", file: "wyoming-2026-27.json", provisional: false }
 ];
 var REMINDER_LINE = t('reminder.line'); /* i18n: follows the app language; refreshed by applyLanguage */
-var APP_VERSION = 'beta 0.1 · build 2026-12-09iy';
+var APP_VERSION = 'beta 0.1 · build 2026-12-12iz';
 /* Demo mode (?demo=1): seeds fictional data on a FRESH install only, for
    screenshots and in-person demos. Never touches existing data. */
 var DEMO = /[?&]demo=1\b/.test(location.search);
@@ -11134,7 +11134,8 @@ function deleteLine(id) {
 
 /* Q83: clone a line — new season, old ground. The clone carries the line's
    settings, home, and every set's location + trap setup (deep-copied, fresh
-   ids, status reset to active, check clock restarted). Catches, check history,
+   ids, each set keeping its source status (2026-12-12, Tanner — a clone no
+   longer revives pulled or missing sets to active), check clock restarted). Catches, check history,
    photos, mileage trips, and landowners stay on the source line.
    Q222 (2026-10-27, Tanner's pick): the dialog offers a checkbox — checked by
    default, shown only when the source line has landowners — to copy the
@@ -11159,7 +11160,7 @@ function cloneLine(id) {
     '<p style="margin-top:10px">The new line gets this line\u2019s set locations and trap setups' +
     (nSets ? ' (' + nSets + ' set' + (nSets === 1 ? '' : 's') + ')' : '') +
     ' \u2014 no catches, no check history, no set photos, and no bait or lure (that changes day to day). ' +
-    'Sets come back active with a fresh check clock.</p>' +
+    'Each set keeps its status from this line \u2014 pulled stays pulled, missing stays missing.</p>' +
     (nLo ? '<label class="checkline" style="margin-top:12px"><input type="checkbox" id="m-clone-lo" checked>' +
       '<span>Also copy the landowner notebook \u2014 ' + nLo + ' landowner' + (nLo === 1 ? '' : 's') +
       ': names, phone numbers, notes, boundaries, and permission-slip and boundary photos.</span></label>' +
@@ -11195,10 +11196,12 @@ function cloneLine(id) {
           trapMods: Array.isArray(s.trapMods) ? s.trapMods.slice() : [],
           notes: s.notes || '',
           bait: [], lure: [], urine: [], visual: [], audio: [], other: [],
-          status: 'active', dateSet: todayISO(),
-          missingReason: null, missingDetail: null,
+          status: normStatus(s.status), dateSet: todayISO(), /* 2026-12-12 (Tanner): the clone keeps each set's status as it stood on the source line */
+          missingReason: (normStatus(s.status) === 'missing') ? (s.missingReason || null) : null, /* a missing set keeps its reason — the set form requires one */
+          missingDetail: (normStatus(s.status) === 'missing') ? (s.missingDetail || null) : null,
           createdAt: Date.now(), lastActivity: Date.now() /* Q68: fresh check clock */
         };
+        if (c.status === 'pulled') c.datePulled = c.dateSet; /* as the New Set save does for a set born pulled */
         d.sets.push(c);
       });
       /* Q222: landowner notebook copy — records first (fresh ids), then the
