@@ -61,7 +61,7 @@ var STATES = [
   { code: "WY", name: "Wyoming", file: "wyoming-2026-27.json", provisional: false }
 ];
 var REMINDER_LINE = t('reminder.line'); /* i18n: follows the app language; refreshed by applyLanguage */
-var APP_VERSION = 'beta 0.1 · build 2026-12-12ja';
+var APP_VERSION = 'beta 0.1 · build 2026-12-13jb';
 /* Demo mode (?demo=1): seeds fictional data on a FRESH install only, for
    screenshots and in-person demos. Never touches existing data. */
 var DEMO = /[?&]demo=1\b/.test(location.search);
@@ -110,9 +110,27 @@ var Store = {
     /* Q68: trap check clock — hours between required checks, default 24. */
     if (typeof this.data.checkIntervalHours !== 'number' || this.data.checkIntervalHours <= 0) this.data.checkIntervalHours = 24;
     if (typeof this.data.checkClockOn !== 'boolean') this.data.checkClockOn = true; /* alerts on by default */
-    /* gn: the trapper's own trap tag text (Settings → Where You Trap),
-       shown back beside the state's Cat 1 trap-tag rule on the Seasons tab. */
-    if (typeof this.data.trapTag !== 'string') this.data.trapTag = '';
+    /* gn: the trapper's own trap tag text (edited in Paperwork → My
+       Trap Tag since 2026-11-25; it lived in Settings → Where You
+       Trap before that — the stored value never moved), shown back
+       beside the state's Cat 1 trap-tag rule on the Seasons tab.
+       2026-11-25 (later, Tanner): ONE string became a LIST —
+       Store.data.trapTags, entries {id, text} — because a trapper's
+       iron can carry different wordings at once (name & address on
+       some traps, a state ID number on others). Migration: the old
+       single string becomes the first entry, then the old field is
+       deleted so nothing reads it again; an old backup carrying
+       only the string lands here and migrates the same way.
+       Surfaces read the list through trapTagEntries(), never the
+       raw field. */
+    if (!Array.isArray(this.data.trapTags)) {
+      var legacyTagText = (typeof this.data.trapTag === 'string') ? this.data.trapTag.trim() : '';
+      this.data.trapTags = legacyTagText ? [{ id: 'tag-legacy', text: legacyTagText }] : [];
+      delete this.data.trapTag;
+    }
+    this.data.trapTags = this.data.trapTags.filter(function (e) { return e && typeof e.text === 'string'; }).map(function (e, i) {
+      return { id: (typeof e.id === 'string' && e.id) ? e.id : 'tag-mig-' + i, text: e.text };
+    });
     migrateCheckClock(this.data);
     /* Q104 (2026-10-01): Tanner — notes get no tap-to-fill suggestions;
        purge any remembered notes, including ones already deleted from sets. */
@@ -132,7 +150,7 @@ var Store = {
     try {
       localStorage.setItem(LS_KEY, JSON.stringify(this.data));
     } catch (e) {
-      toast('Storage is full — export a CSV backup, then erase old data.');
+      toast('Storage is full — back up all data (JSON) on the Data tab, then erase old data.');
     }
   }
 };
@@ -493,6 +511,8 @@ function openSheet(id) {
 function closeSheets() {
   var sheets = document.querySelectorAll('.sheet.show');
   var logWasOpen = !!document.getElementById('sheet-log').classList.contains('show');
+  var setFormWasOpen = !!document.getElementById('sheet-setform').classList.contains('show');
+  var markerFormWasOpen = !!document.getElementById('sheet-marker-form').classList.contains('show');
   for (var i = 0; i < sheets.length; i++) sheets[i].classList.remove('show');
   $('scrim').classList.remove('show');
   /* never leave a stray recording running behind a closed sheet */
@@ -505,6 +525,14 @@ function closeSheets() {
      the route surfaces itself on the map with a Save button in the route
      bar — an unsaved route is never stranded behind a closed sheet. */
   try { if (window.Tracking && Tracking.rescuePending) Tracking.rescuePending(); } catch (e) { /* noop */ }
+  /* (2026-11-24 ruling): a set form that closes without saving settles its
+     suggestion boxes back to what they opened with — see the note at
+     setFormSnapshot. A saved form skips the settle (saveSetForm flags it). */
+  if (setFormWasOpen) { try { settleSetFormOnClose(); } catch (e) { /* noop */ } }
+  /* (2026-11-25): a marker form that closes without saving drops the
+     memos staged under its provisional owner (the marker save adopts
+     the id and clears it first, so a saved close no-ops here). */
+  if (markerFormWasOpen && typeof Markers !== 'undefined' && Markers.dropPendingFormMemos) { try { Markers.dropPendingFormMemos(); } catch (e) { /* noop */ } }
 }
 
 /* modal — dialogs close only via their buttons, never a backdrop tap (Q105). */
@@ -512,13 +540,25 @@ function showModal(html) {
   $('modal-card').innerHTML = html;
   $('modal').classList.remove('sponsor-sheet'); /* Q171: sheet mode is opt-in per open */
   $('modal').classList.remove('sheet-dress'); /* gx: the bulk family's sheet dress is opt-in per open, same pattern */
+  $('modal').classList.remove('form-dock'); /* Item 21: the docked dress is opt-in per open, same pattern */
   $('modal').classList.add('show');
   /* ca8/2026-12-01 (Tanner): every sheet opens at the TOP — the card is the
      scrolling element and kept the last sheet's offset, so a detail opened
      at its bottom with the animal's name above the fold. */
   $('modal-card').scrollTop = 0;
 }
-function closeModal() { $('modal').classList.remove('show'); }
+/* Item 21 (2026-11-25): a tall FORM modal opens docked — the html is
+   the form's own, restructured as a .modal-scroll region (title +
+   fields) over a .modal-actions footer (the action bar), and the
+   .form-dock rules in styles.css give the card the sheets' shape so
+   Cancel/Save never sit at the foot of an over-tall scroll. See the
+   census in the build notes: landowner, trip editor, bulk Edit-all,
+   species detail wear it; short dialogs keep plain showModal. */
+function showDockedModal(html) {
+  showModal(html);
+  $('modal').classList.add('form-dock');
+}
+function closeModal() { $('modal').classList.remove('show'); $('modal').classList.remove('form-dock'); }
 function confirmModal(title, body, okLabel, onOk) {
   title = tEn(title); body = tEn(body); okLabel = tEn(okLabel); /* ca9 */
   showModal(
@@ -530,14 +570,20 @@ function confirmModal(title, body, okLabel, onOk) {
   $('m-ok').onclick = function () { closeModal(); onOk(); };
 }
 
-function downloadCSV(filename, rows) {
+/* The one CSV serializer: every report file — a single download or a
+   file inside the all-reports ZIP (item 17) — is built from these exact
+   bytes, so the two can never drift apart. */
+function csvFileText(rows) {
   var csv = rows.map(function (r) {
     return r.map(function (c) {
       var s = String(c == null ? '' : c);
       return /[",\n\r]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
     }).join(',');
   }).join('\r\n');
-  var blob = new Blob(["\uFEFF" + csv], { type: 'text/csv;charset=utf-8' });
+  return "\uFEFF" + csv;
+}
+function downloadCSV(filename, rows) {
+  var blob = new Blob([csvFileText(rows)], { type: 'text/csv;charset=utf-8' });
   var a = document.createElement('a');
   a.href = URL.createObjectURL(blob);
   a.download = filename;
@@ -583,6 +629,14 @@ function catchPickerSpecies() {
   return base.concat([DOMESTIC_ANIMAL]);
 }
 function dispSpeciesName(name) { var sp = findLocSpecies(name); return sp ? spName(sp) : name; }
+
+/* ================= 4. SEASON DATA ================= */
+function stateData() {
+  var code = activeStateCode();
+  if (!code) return null;
+  var all = window.OPOSSUM_FOOT_SEASON_DATA || {};
+  return all[code] || null;
+}
 
 /* ================= 4. SEASON DATA ================= */
 function stateData() {
@@ -947,7 +1001,7 @@ function setCountyBanner(info) {
     $('cb-state').textContent = t('banner.locate');
   }
   fitCountyName();
-  updateSunLine(); /* iv: the sun line follows the same ground */
+  updateSunLine(); /* iv: the sun line follows the same ground (ported 2026-12-12) */
 }
 
 /* ---- iv (2026-12-09, Tanner): sunrise & sunset under the county
@@ -1461,15 +1515,15 @@ function applyFeatureToggles() {
   var vOn = Store.data.voiceOn !== false;
   ['btn-se-memo', 'se-memos-label', 'se-memos', 'setform-memos',
    'sd-memos-label', 'sd-memos',
+   'btn-mk-memo', 'mk-memos-label', 'mk-memos', 'markerform-memos',
    'sd-notes-head', 'sd-notes'].forEach(function (id) {
     var el = $(id);
     if (el) el.style.display = vOn ? '' : 'none';
   });
   /* 2026-11-24 (Tanner): the Voice → notes buttons are gone everywhere —
-     keyboard dictation does the job; the notes sections carry the
-     keyboard-mic tip as plain text. Record memo (MediaRecorder) stays
-     and is what the voice toggle governs now. (Ported from the US
-     store build 2026-12-09.) */
+     keyboard dictation does the job; each notes section carries the
+     one-line keyboard-mic tip as plain text now (the ga hide rule and
+     its tip toggling retire with the buttons). */
   var lt = lineTabs();
   TOGGLEABLE_TABS.forEach(function (k) {
     var tab = document.querySelector('#tabbar button[data-tab="' + k + '"]');
@@ -1661,6 +1715,17 @@ function rememberCustomOption(id, v) {
   arr.unshift(v);
   if (typeof Store.save === 'function') Store.save();
 }
+/* (2026-11-25): the delete-× on a remembered custom option — the
+   customOptions counterpart of forgetEntry (Q79's rule, extended to
+   every picker list by Tanner's uniform law). */
+function forgetCustomOption(id, v) {
+  if (!Store.data || typeof Store.data !== 'object') return;
+  var arr = customOptionsFor(id), vl = (v || '').toLowerCase();
+  for (var i = 0; i < arr.length; i++) {
+    if (arr[i].toLowerCase() === vl) { arr.splice(i, 1); break; }
+  }
+  if (typeof Store.save === 'function') Store.save();
+}
 /* Base options + the trapper's remembered customs (deduped, customs last). */
 function mergeCustomOptions(id, base) {
   var out = base.slice(), seen = {}, customs = customOptionsFor(id);
@@ -1744,12 +1809,27 @@ function rememberAttractants(s) {
    stays as the fallback so the info page is always one tap away. */
 /* Q238 (2026-11-07): one row per sponsor PRODUCT, not one per sponsor.
    The row fills that product; the eye/logo opens the sponsor bio. */
-function sponsorSuggestRowHtml(sp, productName) {
+function sponsorSuggestRowHtml(sp, productName, fillName) {
   var mark = sp.badge
     ? '<img class="sponsor-logo" src="' + esc(sp.badge) + '" alt="' + esc(sp.name) + ' logo">'
     : '&#128065;';
+  /* fillName: the bag-entry form (a saved entry that IS this product) —
+     the row shows and fills the entry exactly as saved, which may carry
+     the sponsor's name in front of the product name. Same box either
+     way: one markup for every sponsored row in the list. */
+  var shown = (fillName != null) ? fillName : productName;
+  /* (2026-11-24, Tanner's ruling on Build 67): a SAVED entry that is a
+     sponsor product and the catalog row for the same product render
+     through this one markup, so side by side they were identical twins
+     (his "Texas 2 Step" appearing twice, both Sponsored). The bag row
+     carries a quiet "In your bag" tag INSIDE the name block — not a new
+     flex item beside the pill (a third item is what pushed this row
+     out of true in the Q79 x lesson). The catalog row is untouched. */
+  var nameHtml = (fillName != null)
+    ? '<span class="suggest-name suggest-name-bag"><span class="sn-text">' + esc(shown) + '</span><span class="bag-tag">In your bag</span></span>'
+    : '<span class="suggest-name">' + esc(shown) + '</span>';
   return '<div class="suggest-sponsor">' +
-    '<button type="button" class="suggest-fill" data-v="' + esc(productName) + '"><span class="suggest-name">' + esc(productName) + '</span> <span class="pill">Sponsored</span></button>' +
+    '<button type="button" class="suggest-fill" data-v="' + esc(shown) + '">' + nameHtml + ' <span class="pill">Sponsored</span></button>' +
     '<button type="button" class="sponsor-eye" data-sp="' + esc(sp.id) + '" aria-label="About ' + esc(sp.name) + '">' + mark + '</button>' +
     '</div>';
 }
@@ -1800,38 +1880,20 @@ function sponsorSuggests(key, q) {
    Two passes: one quick (typing, keyboard already up) and one after the
    keyboard finishes rising (focus); a pass no-ops when the field
    already sits right or is no longer focused. */
-function comboReveal(input, box) {
-  if (!input || !box) return;
-  /* ik (2026-11-21, Q306, Tanner): the ij overlay experiment is REVERTED
-     in full — on his iPhone the floating list sprawled across the form,
-     its rows overlapping the fields below; he ruled the in-page list
-     better and the jumping acceptable. This function is back to its
-     ih form: hr's reveal, run after every show-render. */
-  [60, 380].forEach(function (delay) {
-    setTimeout(function () {
-      if (!box.className || box.className.indexOf('show') === -1) return;
-      if (document.activeElement !== input) return;
-      var sc = input.closest ? input.closest('.scroll') : null;
-      if (!sc) {
-        var p = input.parentElement;
-        while (p && p !== document.body) {
-          var cs = getComputedStyle(p);
-          if ((cs.overflowY === 'auto' || cs.overflowY === 'scroll') && p.scrollHeight > p.clientHeight) { sc = p; break; }
-          p = p.parentElement;
-        }
-      }
-      var vv = window.visualViewport;
-      var visH = vv ? vv.height : window.innerHeight;
-      var ir = input.getBoundingClientRect();
-      var br = box.getBoundingClientRect();
-      var target = Math.max(10, visH * 0.30);
-      var listWanted = Math.min(br.height, 230);
-      if (ir.top >= 0 && ir.top <= target + 4 && ir.bottom + listWanted <= visH + 4) return;
-      if (sc) sc.scrollTop += ir.top - target;
-      else if (input.scrollIntoView) input.scrollIntoView(true);
-    }, delay);
-  });
-}
+/* (RETIRED 2026-11-25 — fitSuggestCap + comboReveal are GONE, with
+   the inline dropdown they served.) comboReveal was the hr/Q273
+   reveal discipline: timed passes scrolling the sheet so a field and
+   its inline list fit the visible band; fitSuggestCap (Build 80)
+   capped the list to that band. Both were bench-green and both died
+   in the field — Build 80's band-fit list still ran in-flow behind
+   the keyboard ("Your scrolling list did not happen"), because an
+   inline box lives in the region the keyboard and the WKWebView pan
+   fight over. The full-screen picker (below) removes the subject:
+   the search field is pinned at the top of its own screen, the list
+   scrolls inside the picker, and there is no band left to fit and
+   nothing left to reveal. Plain sheet inputs keep their visibility
+   from the keyboard regime itself (inset scroll-padding +
+   interception, js/keyboard.js). */
 /* ---- hs (2026-11-21, Q275, Tanner): tapping a filled box selects the
    whole entry, so typing replaces it — the way most form boxes behave.
    His report, with a screenshot: the cursor landed exactly where his
@@ -1856,6 +1918,52 @@ document.addEventListener('focusin', function (e) {
     try { el.select(); } catch (err) { /* a type that refuses keeps its cursor */ }
   }, 0);
 });
+/* (Keyboard regime, 2026-11-25 — the pane-focus guard that stood here
+   is REMOVED, on field evidence and Tanner's order.) The guard was
+   Finding #1's corrector for Build 74's jump-to-the-top: timed passes
+   at 120/450/950 ms pulling the pane back after WKWebView's focus pan
+   overshot. On Build 80 (Tanner's iPhone) it made things WORSE — he
+   tapped the ZIP box and the field ended up nowhere visible, the tab
+   bar mid-screen over a void: the passes were steering against a
+   native frame that resolves ~900–1100 ms after keyboardWillShow
+   (capacitor-keyboard #24), i.e. correction itself was the losing
+   architecture. The regime that replaces it is PREVENTION, and it
+   lives in js/keyboard.js + the Capacitor config: resize:"none",
+   Keyboard.setScroll({isDisabled:true}) zeroing the outer pan at the
+   source, the keyboard carried as an inset (--kb-inset) on the inner
+   scrollers, the tab bar hidden while the keyboard is open, and the
+   sheet focus interception below. Nothing timed remains. */
+/* (Keyboard regime: pan-prevention focus interception in sheets —
+   the DrawerDeck technique, external research 2026-11-25.) Inside a
+   sheet (a modal surface), the browser's own tap-to-focus is what
+   summons the WKWebView pan. So the tap is taken over: on touchend,
+   before the browser's focus-and-pan can run, preventDefault() stops
+   it and the field is focused with preventScroll:true. The keyboard
+   still opens (the focus is real, inside the gesture's task, and the
+   native shell sets keyboardShouldRequireUserInteraction(false));
+   the only scrolling that follows is the app's own — keyboard.js's
+   single scrollIntoView against the published inset when
+   keyboardWillShow lands. Panes are NOT intercepted: their fields
+   rely on the frozen outer scroll view plus the pane's own inset
+   scroll-padding, the capacitor #1366 configuration. Scope is
+   deliberate: text-family inputs and textareas inside .sheet only,
+   and only when the tap would newly focus the field — buttons,
+   selects, date inputs and already-focused fields keep the native
+   path untouched. */
+document.addEventListener('touchend', function (e) {
+  var el = e.target;
+  if (!el || (el.tagName !== 'INPUT' && el.tagName !== 'TEXTAREA')) return;
+  if (el.readOnly || el.disabled) return;
+  if (document.activeElement === el) return;
+  if (!el.closest || !el.closest('.sheet')) return;
+  if (el.tagName === 'INPUT') {
+    var t = (el.type || 'text').toLowerCase();
+    if (t !== 'text' && t !== 'search' && t !== 'number' && t !== 'tel' && t !== 'url' && t !== 'email') return;
+  }
+  e.preventDefault();
+  try { el.focus({ preventScroll: true }); } catch (err) { try { el.focus(); } catch (e2) { /* noop */ } }
+  window.__ofFocusIntercepted = (window.__ofFocusIntercepted || 0) + 1;
+}, { capture: true, passive: false });
 /* hs (2026-11-21, Q276): is this saved entry one of the sponsors'
    products for this section? His bag holds two shapes: the plain
    product name (what picking a sponsor row fills) and the
@@ -1889,11 +1997,235 @@ function sweepClearInputs(root) {
     if (inp.closest && inp.closest('.btn-row')) return;
     ensureClearInput(inp);
   });
+  /* (2026-11-25): wiring alone is not enough — a container that was
+     populated from stored data before this sweep ran (every form
+     open, every pane switch) gets every registered pill recomputed
+     from its field's live value, so a filled field shows its pill
+     before any interaction. See refreshClearPill. */
+  refreshClearPillsIn(root);
 }
-function attachSuggest(inputId, boxId, key, typeToFilter, noneFace) {
+/* ================= Full-screen picker (2026-11-25, Tanner's ruling:
+   "Yes, I agree with your recommendation") =================
+   The inline suggestion dropdown is RETIRED on every searchable
+   surface. Its field record: sprawled uncapped (Build 74), then
+   capped and band-fitted on the bench but field-dead on Build 80 —
+   the rows ran in-flow down the sheet and disappeared behind the
+   keyboard, because an inline box lives in the same screen region
+   the keyboard and the WKWebView pan fight over. The pattern with
+   the production track record (external research 2026-11-25:
+   Material SearchView, Apple HIG search, Ionic's modal+searchbar)
+   is a dedicated full-screen picker: tap the field (now a read-only
+   trigger wearing its value) and the picker opens — search field
+   pinned at the TOP, where the keyboard can never cover it, the
+   list scrolling in the picker below it, its bottom padded by the
+   keyboard inset. Picking fills the field and closes; exiting
+   without picking changes nothing.
+   Minimal invasion by design: the three render paths
+   (attachSuggest, comboAttach, renderSetNameSuggest) still build
+   the SAME rows with the SAME anatomy and handlers — sponsor rows,
+   the "In your bag" tag, delete-× on saved/ordinary rows only, the
+   "Add '…' to list" confirm row, the None row — but the field's box node is
+   MOVED into the picker while it is open, and the query comes from
+   the picker's search box instead of the field. Every ruled
+   behavior rides along untouched: a pick is the confirm
+   (noteCommit), unconfirmed search text is picker-local and dies
+   with the session (the scrap law, satisfied by construction), and
+   the trap-model combo keeps its ruled exception — its typed text
+   commits on exit (onExit below), the way raw text in its field
+   always survived. */
+/* Picker titles (Tanner, 2026-11-25): a picker's title is its field's
+   label, in Title Case — first letter of every word capitalized as
+   written, all-caps acronyms (ZIP) preserved as written. The form's
+   label is canonical; forms are never relabeled to match pickers.
+   ("Trap brand" over a field labeled "Trap Manufacturer" is the
+   mismatch that brought the ruling; "Trap type" was the case one.) */
+function titleCaseWords(s) {
+  /* Small words (of, the, a…) stay lowercase mid-title — proper title
+     case: the marker form's "Kind of sign" titles its picker
+     "Kind of Sign", not "Kind Of Sign" (2026-11-25). First words and
+     acronyms are untouched, as are all other current labels (none
+     carries a small word). */
+  var SMALL = { of: 1, the: 1, a: 1, an: 1, and: 1, or: 1, in: 1, on: 1, for: 1, to: 1 };
+  return String(s || '').split(/\s+/).map(function (w, i) {
+    if (!w) return w;
+    if (/^[A-Z0-9]{2,}$/.test(w)) return w; /* acronyms ride as written */
+    if (i > 0 && SMALL[w.toLowerCase()]) return w.toLowerCase();
+    return w.charAt(0).toUpperCase() + w.slice(1);
+  }).join(' ');
+}
+/* The label's own words: the direct text of the field's <label for> —
+   or of a <label> wrapping the field (bulk-edit rows) — with
+   annotation spans (the * marker, "(optional)") left out: they are
+   not part of the field's name. */
+function fieldLabelWords(input) {
+  function ownText(lab) {
+    var t = '';
+    for (var i = 0; i < lab.childNodes.length; i++) {
+      if (lab.childNodes[i].nodeType === 3) t += lab.childNodes[i].textContent;
+    }
+    return t.replace(/\s+/g, ' ').trim();
+  }
+  if (!input) return '';
+  if (input.id) {
+    var lab = document.querySelector('label[for="' + input.id + '"]');
+    if (lab) { var t1 = ownText(lab); if (t1) return t1; }
+  }
+  var wrap = input.closest ? input.closest('label') : null;
+  if (wrap) { var t2 = ownText(wrap); if (t2) return t2; }
+  return '';
+}
+function pickerTitleFor(input, fallback) {
+  return titleCaseWords(fieldLabelWords(input) || fallback || 'Pick');
+}
+var Picker = {
+  session: null,
+  el: null, listEl: null, qEl: null, titleEl: null,
+  ensure: function () {
+    if (this.el) return true;
+    this.el = $('picker'); this.listEl = $('picker-list');
+    this.qEl = $('picker-q'); this.titleEl = $('picker-title');
+    if (!this.el || !this.listEl || !this.qEl) return false;
+    var self = this;
+    $('picker-x').addEventListener('click', function () { self.close(false); });
+    this.qEl.addEventListener('input', function () {
+      if (self.session) self.session.render();
+    });
+    this.qEl.addEventListener('keydown', function (e) {
+      if (e.key !== 'Enter' || !self.session) return;
+      /* Enter is the confirm law's second door: it takes the
+         "Add '…' to list" row when one is offered, exactly as Enter in the
+         old inline box confirmed the typed text. */
+      var c = self.session.box.querySelector('.suggest-confirm');
+      if (c) { e.preventDefault(); c.click(); }
+    });
+    return true;
+  },
+  isOpenFor: function (input) { return !!(this.session && this.session.input === input); },
+  query: function () { return this.qEl ? this.qEl.value : ''; },
+  open: function (cfg) {
+    if (!this.ensure()) return;
+    if (this.session) this.close(false);
+    var box = cfg.box;
+    cfg.home = { p: box.parentNode, n: box.nextSibling };
+    this.listEl.appendChild(box);
+    this.titleEl.textContent = cfg.title || 'Pick';
+    this.qEl.value = cfg.initialQuery || '';
+    this.qEl.placeholder = cfg.placeholder || 'Search or type';
+    this.session = cfg;
+    this.el.className = 'picker show';
+    /* Order-aware layering (see .picker in styles.css): a picker
+       opened from inside a showing modal covers that modal; any
+       other picker stays below #modal so a sponsor bio opened from
+       a row's eye rides over it. close() resets the className,
+       which retires the raise with the session. */
+    if (document.querySelector('#modal.show, #modal2.show')) this.el.classList.add('over-modal');
+    cfg.render();
+    var q = this.qEl;
+    setTimeout(function () { try { q.focus({ preventScroll: true }); } catch (e) { try { q.focus(); } catch (e2) { /* noop */ } } }, 30);
+  },
+  close: function (picked) {
+    var s = this.session;
+    if (!s) return;
+    this.session = null;
+    if (!picked && s.onExit) { try { s.onExit(this.qEl.value.trim()); } catch (e) { /* the field keeps its value */ } }
+    s.box.className = 'suggest'; s.box.innerHTML = '';
+    if (s.home && s.home.p) s.home.p.insertBefore(s.box, s.home.n);
+    this.el.className = 'picker';
+    try { this.qEl.blur(); } catch (e) { /* noop */ }
+  }
+};
+/* (Tanner, 2026-11-25): the clear control — one button beside the
+   box, in the same dark/gold family as the attractant rows' "Remove"
+   pill. It shows only while the field is filled, and tapping it
+   returns the field to its resting face with exactly the clear
+   semantics the field has always had. Form-side controls never touch
+   the field's list: Clear empties this form's value, Remove drops
+   this form's row, and the item stays in the bag/catalog either
+   way — forgetting an entry happens only inside the picker, on the
+   saved row's delete-× (his ruling, same day). The set name box is
+   the one field that is not a list item at all.
+   (His later ruling, same day — overruling the word): the button's
+   face is a ×, not the labeled "Clear" pill it shipped as for a
+   morning. The class hook (.clear-pill), the presence law and every
+   behavior are unchanged; the accessible name still says what it
+   does (aria-label "Clear"). The "Remove" pill stays labeled — this
+   ruling touches only the clear control. The live search boxes'
+   in-box × is a separate, older control and is untouched. */
+function makeClearPill(wrap) {
+  var pill = document.createElement('button');
+  pill.type = 'button';
+  pill.className = 'clear-pill clear-x';
+  pill.setAttribute('aria-label', 'Clear');
+  pill.textContent = '×';
+  wrap.appendChild(pill);
+  return pill;
+}
+/* (2026-11-25, Build 96 field defect — Tanner's "Beaver Creek DP"
+   screenshot): a pill's visibility must be a pure function of its
+   field's CURRENT value. The first cut recomputed it only at wire
+   time and on 'input' events — but the forms are populated from
+   stored data by bare .value writes (openSetForm and friends), which
+   fire no event, so a sheet opened over stored values kept whatever
+   visibility the pill had when the field was wired at boot (empty →
+   hidden): Trap Manufacturer "Duke", Set Type and Variation sat
+   filled with no pill, while Set Name (which has its own explicit
+   refresh in openSetForm) and the fields Tanner had touched in the
+   session looked right. Every wiring path now registers its pill on
+   the input (_clearPill + _clearNoneFace, the path's own formula),
+   and refreshClearPill recomputes from the live value: the sheet /
+   pane sweep calls it for the whole container on every open, and
+   the programmatic writers that run while a form is open (the
+   maker→type cascade, the variation fill/clear) call it on the
+   field they just wrote. */
+function refreshClearPill(input) {
+  if (!input || !input._clearPill) return;
+  input._clearPill.hidden = !input.value || (!!input._clearNoneFace && input.value === 'None');
+}
+function refreshClearPillsIn(root) {
+  if (!root || !root.querySelectorAll) return;
+  root.querySelectorAll('input').forEach(function (inp) { refreshClearPill(inp); });
+}
+/* (Tanner, 2026-11-25): the notes composers and the row that commits
+   each — while the keyboard is open and a composer has focus, its row
+   wears .note-row-armed and the html.kb-open CSS pins it above the
+   keyboard (see styles.css). One mechanism, every notes surface in
+   the Q195 family: the set form's Save note row; the catch log, whose
+   notes commit is the sheet's Save catch; the marker form's Save
+   note row (2026-11-25 evening correction, Tanner's field report:
+   this entry armed the form's whole Save marker bar — the giant
+   primary bar tore out of the form's foot, floated over the page,
+   and cut the form off mid-typing; the composer's own commit is
+   Save note, as on the set form); the landowner modal's Save row
+   (both of its notes boxes).
+   The memo rows (Record memo) have no keyboard-covered commit —
+   recording runs with the keyboard down — so they are not armed.
+   The post-catch sheet has no notes composer at all (tag fields
+   only), so there is nothing to arm there. */
+var NOTE_ACTION_ROWS = {
+  'sf-notes': function () { var b = $('btn-add-note'); return b ? b.closest('.btn-row') : null; },
+  'log-notes': function () { var s = $('sheet-log'); return s ? s.querySelector('.sheet-actions') : null; },
+  'mk-note': function () { var b = $('btn-mk-add-note'); return b ? b.closest('.btn-row') : null; },
+  'lo-notes': function () { var b = $('lo-save'); return b ? b.closest('.btn-row') : null; },
+  'lo-boundary-note': function () { var b = $('lo-save'); return b ? b.closest('.btn-row') : null; }
+};
+document.addEventListener('focusin', function (e) {
+  var armed = document.querySelector('.note-row-armed');
+  if (armed && (armed === e.target || (armed.contains && armed.contains(e.target)))) return; /* focus moved into the pinned row — keep it pinned for the tap */
+  if (armed) armed.classList.remove('note-row-armed');
+  var t = e.target;
+  if (t && t.tagName === 'TEXTAREA' && NOTE_ACTION_ROWS[t.id]) {
+    var row = NOTE_ACTION_ROWS[t.id]();
+    if (row) row.classList.add('note-row-armed');
+  }
+});
+function attachSuggest(inputId, boxId, key, typeToFilter, noneFace, noClearPill) {
   var input = $(inputId), box = $(boxId);
   if (!input || !box || input._suggestWired) return;
   input._suggestWired = true;
+  /* Picker era (2026-11-25): the field is a read-only trigger — its
+     value is written by picks, the clear ×, and code, never typed
+     into in the sheet. Typing happens in the picker's search box. */
+  input.readOnly = true;
   /* in (Q309): noneFace boxes open wearing None when they hold nothing. */
   if (noneFace) { input._noneFace = true; if (!input.value) input.value = 'None'; }
   /* Q236 (2026-11-07): an × that wipes the field in one tap — the manual
@@ -1903,26 +2235,58 @@ function attachSuggest(inputId, boxId, key, typeToFilter, noneFace) {
      does NOT forget the entry from the saved-entry history (the × on a
      suggestion row is the way to remove one from history; the last-used
      value is usually wanted again). */
+  /* (Tanner's ruling, 2026-11-24 — batch item 7): inside the set form, a
+     typed value is not an entry until it is CONFIRMED — picked from the
+     list, tapped on the "Add … to list" row that offers the typed text itself, or
+     confirmed with Enter. fillFrom (any pick) records the commit in
+     setFormCommits, keyed by input id because attractant rows are rebuilt
+     as they are added and removed; saveSetForm's settle reads it back
+     (settleSetFormForSave). Outside the set form nothing gates on the
+     map, so nothing is recorded there. */
+  function inSetForm() { return !!(input.closest && input.closest('#sheet-setform')); }
+  function noteCommit() {
+    if (!inSetForm() || typeof setFormCommits === 'undefined') return;
+    setFormCommits[input.id] = input.value.trim();
+  }
   var wrap = document.createElement('span');
   wrap.className = 'clear-wrap';
   input.parentNode.insertBefore(wrap, input);
   wrap.appendChild(input);
-  var clearBtn = document.createElement('button');
-  clearBtn.type = 'button';
-  clearBtn.className = 'input-clear';
-  clearBtn.setAttribute('aria-label', 'Clear');
-  clearBtn.textContent = '×';
-  clearBtn.hidden = !input.value;
-  wrap.appendChild(clearBtn);
-  clearBtn.onclick = function (e) {
-    if (e && e.stopPropagation) e.stopPropagation();
-    input.value = noneFace ? 'None' : '';
-    input.dispatchEvent(new Event('input', { bubbles: true }));
-    input.focus();
-  };
-  function updateClear() { clearBtn.hidden = !input.value || (noneFace && input.value === 'None'); }
+  /* (2026-11-25): the beside-the-box "Clear" pill — see makeClearPill.
+     Same clear semantics as the retired inside ×: value only, the
+     entry stays in the bag. (Tanner, 2026-11-25, later ruling): a row
+     in a 2+ attractant stack carries NO Clear pill — the stack's
+     "Remove" pill does the row's whole job and the pair squeezed the
+     box ("Awesome Opossum racc…" truncated on his phone). The caller
+     (renderAttrRows) passes noClearPill for stacked rows; a stack at
+     exactly one row is a single field and keeps its pill. */
+  var clearBtn = null;
+  if (!noClearPill) {
+    clearBtn = makeClearPill(wrap);
+    clearBtn.hidden = !input.value || (noneFace && input.value === 'None');
+    clearBtn.onclick = function (e) {
+      if (e && e.stopPropagation) e.stopPropagation();
+      input.value = noneFace ? 'None' : '';
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      /* Picker era: no input.focus() here — focusing the field now
+         OPENS the picker, and clearing a box must never pop a picker. */
+    };
+  }
+  input._clearPill = clearBtn; input._clearNoneFace = noneFace; /* load-state refresh registry — see refreshClearPill */
+  function updateClear() { if (clearBtn) clearBtn.hidden = !input.value || (noneFace && input.value === 'None'); }
   function fillFrom(btn) {
     input.value = btn.getAttribute('data-v');
+    noteCommit(); /* a pick — from the list or the "Add … to list" row — IS the confirm (item 7) */
+    /* (Tanner, 2026-11-25, uniform law): a custom CONFIRMED on the
+       "Add … to list" row joins the bag NOW, at the confirm — not at the next
+       set save. The old inline flow remembered only at save
+       (rememberAttractants at saveSetForm), and the picker turned the
+       bag into a place he reopens mid-edit: his confirmed "Awesome
+       Opossum" was missing from it until a save that session might
+       never make. Picks of listed rows need no remembering — seeds
+       and saved entries are already in the bag, and sponsor products
+       still join through the save, exactly as before. */
+    if (btn.classList && btn.classList.contains('suggest-confirm')) rememberEntry(key, input.value);
     box.className = 'suggest'; box.innerHTML = '';
     /* ft: the input event below fires render — without this flag it would
        pop the box straight back up with matches for the value just picked. */
@@ -1932,16 +2296,21 @@ function attachSuggest(inputId, boxId, key, typeToFilter, noneFace) {
        Dispatch it so the button (and the bait-rule check) update. */
     input.dispatchEvent(new Event('input', { bubbles: true }));
     /* ht (2026-11-21, Q277, Tanner): a pick FINISHES the field — one
-       action, not two. This used to call input.focus() here, which left
-       him sitting in the filled box (value highlighted under hs's
-       select-all) with the keyboard's checkmark still to tap. Now the
-       pick fills, the highlight drops, and the keyboard goes away. */
+       action, not two. Picker era: the pick also closes the picker,
+       and the keyboard (which belongs to the picker's search box)
+       goes away with it. */
+    Picker.close(true);
     input.blur();
   }
   function render(bagMode) {
     /* ft: a just-picked value closes the box and keeps it closed. */
     if (input._justFilled) { input._justFilled = false; box.className = 'suggest'; box.innerHTML = ''; return; }
-    var q = (noneFace && input.value.trim() === 'None') ? '' : input.value.trim().toLowerCase(); /* in (Q309): the face reads as empty, so the bag + pin render */
+    /* Picker era: the rows render only inside an open picker session
+       for this field; the query is the picker's search text (the
+       field itself is read-only now). Programmatic 'input' events
+       with no session open land here and simply keep the box shut. */
+    if (!Picker.isOpenFor(input)) { box.className = 'suggest'; box.innerHTML = ''; return; }
+    var q = (noneFace && Picker.query().trim() === 'None') ? '' : Picker.query().trim().toLowerCase(); /* in (Q309): the face reads as empty, so the bag + pin render */
     /* hs (2026-11-21, Q276, Tanner — reversing the ft type-to-filter call
        at his word; he named the back-and-forth himself): on an attractant
        field, an empty box — tapped into, or typed back to empty — shows
@@ -1969,11 +2338,34 @@ function attachSuggest(inputId, boxId, key, typeToFilter, noneFace) {
        in (Q309, Tanner's remedy, superseding the hs exclusion): None
        leads EVERY view of a noneFace box, the bag included. */
     var showNone = !!input._noneFace && (!q || 'none'.indexOf(q) === 0) && q !== 'none';
-    if (!sps.length && !items.length && !showNone) { box.className = 'suggest'; box.innerHTML = ''; return; }
+    /* (Item 7, 2026-11-24): typed text that is neither the opened-with
+       value nor a confirmed commit gets its own row at the top — the
+       typed text itself, tappable. Tapping it runs fillFrom, which is
+       the confirm: the value becomes an entry the save will keep. With
+       no tap, the save settles the box back to what it opened with. */
+    var typedRaw = Picker.query().trim();
+    var openedRaw = inSetForm() ? setFormOpenedValue(input) : null;
+    /* (Tanner, 2026-11-25, uniform law): the "Add … to list" confirm row is
+       offered in EVERY suggest picker, not only inside the set form —
+       outside it (line name, species, missing detail) the refinements
+       simply never bite (no snapshot, no session commits), and the Use
+       row is the only door that lands typed text in a read-only field.
+       Inside the set form the item-7 refinements stand: no confirm row
+       for the opened-with value or an already-committed one. */
+    var needsConfirm = !!typedRaw && !(noneFace && typedRaw === 'None') &&
+      !(typeof setFormCommits !== 'undefined' && setFormCommits[input.id] === typedRaw) &&
+      !(openedRaw != null && String(openedRaw).trim().toLowerCase() === typedRaw.toLowerCase());
+    var confirmHtml = needsConfirm
+      ? '<div class="suggest-row"><button type="button" class="suggest-item suggest-confirm" data-v="' + esc(typedRaw) + '">Add &ldquo;' + esc(typedRaw) + '&rdquo; to list</button></div>'
+      : '';
+    /* No matches: the picker list simply rests empty — the search
+       field is pinned at the top of the picker, always visible, so
+       the old reveal machinery has nothing left to rescue. */
+    if (!sps.length && !items.length && !showNone && !needsConfirm) { box.className = 'suggest'; box.innerHTML = ''; return; }
     var noneHtml = showNone
       ? '<div class="suggest-row"><button type="button" class="suggest-item" data-v="None">None</button></div>'
       : '';
-    var html = noneHtml + items.map(function (v) {
+    var html = confirmHtml + noneHtml + items.map(function (v) {
       /* Q79 (2026-10-01): Tanner — user-typed entries get a × to remove them
          from the list; built-in seeds don't. */
       var del = isSeedEntry(key, v)
@@ -1984,13 +2376,44 @@ function attachSuggest(inputId, boxId, key, typeToFilter, noneFace) {
          in the sponsor list below. */
       var m = sponsorEntryMatch(key, v);
       if (m) {
-        var mark = m.sp.badge
-          ? '<img class="sponsor-logo" src="' + esc(m.sp.badge) + '" alt="' + esc(m.sp.name) + ' logo">'
-          : '&#128065;';
-        return '<div class="suggest-row"><button type="button" class="suggest-item" data-v="' + esc(v) + '"><span class="suggest-name">' + esc(v) + '</span> <span class="pill">Sponsored</span></button>' +
-          '<button type="button" class="sponsor-eye" data-sp="' + esc(m.sp.id) + '" aria-label="About ' + esc(m.sp.name) + '">' + mark + '</button>' + del + '</div>';
+        /* (2026-11-24, Tanner's field report on Build 56): a bag entry
+           that IS a sponsor product wears the sponsor row's own layout —
+           the same .suggest-sponsor box as the catalog row for the same
+           product in this same list. The hand-rolled row it replaces put
+           the border on the inner button alone, so the box came out a
+           delete-× narrower than its neighbors, the pill hugged the
+           name, and the logo eye hung outside the border half-clipped
+           (his "Last Stop" screenshot: the two rows side by side,
+           visibly different). The Q79 × is not carried on sponsor rows:
+           it is a third flex item and its width is exactly what pushed
+           this row out of true; the product itself stays one tap away
+           in the catalog rows below. Non-sponsor rows keep their ×. */
+        /* RULING A (Tanner, 2026-11-25, Build 96 field pass): "How do
+           I delete Last Stop out of my bag if I don't want it though?"
+           A sponsored product IN HIS BAG gets a remove × — but as a
+           sibling of the sponsor box inside a row wrapper, never as a
+           third flex item inside the box (the width lesson above
+           stands). The × is the ordinary .suggest-del: the render()
+           wiring below binds it to forgetEntry(key, v), which ends
+           the bag membership ONLY — membership lives in
+           Store.data.savedEntries[key], while the catalog rows are
+           built from SPONSORS by sponsorSuggests and never read
+           savedEntries, so the product stays in the sponsor's list
+           exactly as before and re-picking it re-adds it (the set
+           save remembers attractants as it always has). Sponsored
+           rows NOT in the bag (the sps list below) still carry no ×;
+           the Q79 seed guard is kept for symmetry. */
+        var bagDel = isSeedEntry(key, v) ? ''
+          : '<button type="button" class="suggest-del" data-v="' + esc(v) + '" aria-label="Remove from your bag">×</button>';
+        return '<div class="suggest-row">' + sponsorSuggestRowHtml(m.sp, m.name, v) + bagDel + '</div>';
       }
-      return '<div class="suggest-row"><button type="button" class="suggest-item" data-v="' + esc(v) + '">' + esc(v) + '</button>' + del + '</div>';
+      /* (Tanner, 2026-11-25): his own remembered entries wear the
+         "In your bag" tag, exactly as a saved sponsor row does — the
+         tag's plain meaning. Built-in seeds are not his bag; they
+         stay plain (and keep no delete-×, per Q79). */
+      var nm = isSeedEntry(key, v) ? esc(v)
+        : '<span class="suggest-name suggest-name-bag"><span class="sn-text">' + esc(v) + '</span><span class="bag-tag">In your bag</span></span>';
+      return '<div class="suggest-row"><button type="button" class="suggest-item" data-v="' + esc(v) + '">' + nm + '</button>' + del + '</div>';
     }).join('') + sps.map(function (r) { return sponsorSuggestRowHtml(r.sp, r.name); }).join('');
     box.innerHTML = html;
     box.className = 'suggest show';
@@ -2013,17 +2436,53 @@ function attachSuggest(inputId, boxId, key, typeToFilter, noneFace) {
         openSponsorBio(this.getAttribute('data-sp'));
       };
     }
-    comboReveal(input, box); /* hr (Q273): keep the field + list above the keyboard */
+    /* Picker era: no reveal call — the picker IS the reveal. */
   }
   input.addEventListener('input', function () { render(); });
   input.addEventListener('input', updateClear); /* Q236: the × shows only while the field has text */
-  /* ft was: type-to-filter fields do NOT pop the box on focus. hs (Q276)
-     reverses that for attractant fields at Tanner's word: focus pops
-     HIS BAG. Every other suggest field keeps the old focus-pop. */
-  input.addEventListener('focus', function () { render(typeToFilter ? 'bag' : undefined); });
-  input.addEventListener('blur', function () {
-    setTimeout(function () { box.className = 'suggest'; }, 160);
-  });
+  /* Picker era (2026-11-25): focus or click on the read-only field
+     opens the full-screen picker on an empty search — the bag for
+     attractant fields (hs Q276's focus-pops-his-bag, as the
+     picker's empty-search state), the full list elsewhere. The old
+     blur-hide and the in-field Enter confirm are gone: the picker's
+     lifecycle owns the box, and Enter confirms from the search box
+     (Picker's own keydown handler takes the "Add … to list" row). */
+  /* Fallbacks only — pickerTitleFor reads the field's own label from
+     the form first (Tanner, 2026-11-25: the label is canonical, the
+     title wears it in Title Case). The attractant row inputs carry no
+     <label for>, so their section words live here, audited against
+     index.html: Bait / Lure / Urine / Visual / Audio / Other
+     Attractants. */
+  var PICKER_TITLES = { bait: 'Bait', lure: 'Lure', urine: 'Urine', visual: 'Visual', audio: 'Audio', other: 'Other Attractants', trapmodel: 'Brand / Model', missingdetail: 'Confiscation Details', otherspecies: 'Species', linename: 'Line Name' };
+  function openPicker() {
+    if (Picker.isOpenFor(input)) return;
+    Picker.open({
+      input: input, box: box,
+      title: pickerTitleFor(input, PICKER_TITLES[key]),
+      /* Opens on the full list / the bag (empty search) — the ruled
+         focus behavior (ho: "tap the field and the FULL list opens";
+         hs Q276: focus pops his bag). Typing filters from there. */
+      initialQuery: '',
+      render: function () { render(); },
+      onExit: key === 'trapmodel' ? function (text) {
+        /* The trap-model combo is the ruled exception to the confirm
+           law (its raw typed text was never settled away): in the
+           picker, typed search text commits to the field on an
+           unpicked exit — the same survival, translated. */
+        if (text && text !== (input.value || '').trim()) {
+          input.value = text;
+          /* (2026-11-25, uniform law): an exit-committed trap-model
+             custom joins the bag at the commit, like a confirmed one
+             — the exception keeps its commit semantics, not a lesser
+             memory. */
+          rememberEntry('trapmodel', text);
+          input.dispatchEvent(new Event('input', { bubbles: true }));
+        }
+      } : null
+    });
+  }
+  input.addEventListener('focus', openPicker);
+  input.addEventListener('click', openPicker);
 }
 /* ================= ho (2026-11-21, Q249 + Q248, Tanner) =================
    TYPE-TO-FILTER COMBO FIELDS. Every list field on the set form is now a
@@ -2046,6 +2505,39 @@ function comboAttach(inputId, boxId, getOptions, opts) {
   var input = $(inputId), box = $(boxId);
   if (!input || !box) return;
   opts = opts || {};
+  /* (Tanner, 2026-11-25, uniform law): every combo picker takes typed
+     customs like every other list — a "Add '…' to list" confirm row, the
+     confirmed custom remembered in the field's bag, the bag wearing
+     the "In your bag" tag and a delete-×. The bag is the remembered
+     custom options (customOptionsFor), keyed by field id unless
+     opts.customKey says otherwise: the variation's customs live under
+     its foundation, and bulk-edit fields borrow the set form's bags.
+     Bulk-edit attractant combos use the saved-entries bag instead
+     (opts.customStore === 'entries'). A null key means no bag. */
+  function customKey() {
+    if (typeof opts.customKey === 'function') return opts.customKey();
+    return (opts.customKey !== undefined) ? opts.customKey : inputId;
+  }
+  function bagValues() {
+    var k = customKey();
+    if (k == null) return [];
+    if (opts.customStore === 'entries') {
+      return savedEntries(k).filter(function (v) { return !isSeedEntry(k, v) && !sponsorEntryMatch(k, v); });
+    }
+    return customOptionsFor(k).slice();
+  }
+  function rememberCustom(v) {
+    var k = customKey();
+    if (k == null || !v) return;
+    if (opts.customStore === 'entries') rememberEntry(k, v);
+    else rememberCustomOption(k, v);
+  }
+  function forgetCustom(v) {
+    var k = customKey();
+    if (k == null) return;
+    if (opts.customStore === 'entries') forgetEntry(k, v);
+    else forgetCustomOption(k, v);
+  }
   /* in (Q309, Tanner's remedy): a combo whose none label is exactly
      'None' wears None as the FACE of empty — the box opens reading
      None, the None row leads the menu, clearing returns to None, and
@@ -2055,64 +2547,149 @@ function comboAttach(inputId, boxId, getOptions, opts) {
   if (noneFace) input._noneFace = true;
   if (!input._comboWired) {
     input._comboWired = true;
-    var wrap = document.createElement('span');
-    wrap.className = 'clear-wrap';
-    input.parentNode.insertBefore(wrap, input);
-    wrap.appendChild(input);
-    var clearBtn = document.createElement('button');
-    clearBtn.type = 'button';
-    clearBtn.className = 'input-clear';
-    clearBtn.setAttribute('aria-label', 'Clear');
-    clearBtn.textContent = '×';
+    /* Picker era (2026-11-25): read-only trigger, same as the
+       suggestion fields — typing lives in the picker's search box. */
+    input.readOnly = true;
+    /* (2026-11-25 evening, Tanner's field report — the marker form's
+       double ×): a field the boot sweep already wrapped (mk-kind is
+       wired by markers.js AFTER the sweep's ensureClearInput reached
+       it) must not be wrapped again — the second wrap grew a second
+       pill beside the first. Adopt the standing wrap and pill; the
+       click handler below replaces the sweep's, whose 'input'-only
+       dispatch would leave this combo's pick standing. */
+    var wrap = input.closest ? input.closest('.clear-wrap') : null;
+    var clearBtn = wrap ? wrap.querySelector(':scope > button') : null;
+    if (!clearBtn) {
+      wrap = document.createElement('span');
+      wrap.className = 'clear-wrap';
+      input.parentNode.insertBefore(wrap, input);
+      wrap.appendChild(input);
+      /* (2026-11-25): the beside-the-box "Clear" pill — see
+         makeClearPill. Fields that never had the inside × (Trap Type,
+         Set Type, Variation) get their first clear here. */
+      clearBtn = makeClearPill(wrap);
+    }
     clearBtn.hidden = !input.value || (noneFace && input.value === 'None');
-    wrap.appendChild(clearBtn);
+    input._clearPill = clearBtn; input._clearNoneFace = noneFace; /* load-state refresh registry — see refreshClearPill */
     clearBtn.onclick = function (e) {
       if (e && e.stopPropagation) e.stopPropagation();
       input.value = noneFace ? 'None' : '';
       input.dispatchEvent(new Event('input', { bubbles: true }));
-      input.focus();
+      /* A clear is a pick of the resting face: it dispatches the
+         same bubbling 'change' a pick does, so the cascades run
+         their rules — clearing Trap Manufacturer resets the type
+         and model below it (Tanner, 2026-11-25). The retired
+         inside x dispatched 'input' only and left the cascade
+         standing; that gap is part of what this package fixes. */
+      input.dispatchEvent(new Event('change', { bubbles: true }));
+      /* Picker era: no focus() — it would open the picker. */
     };
     input._comboClear = clearBtn;
     input.addEventListener('input', function () { clearBtn.hidden = !input.value || (noneFace && input.value === 'None'); renderCombo(false); });
-    input.addEventListener('focus', function () { renderCombo(true); });
-    input.addEventListener('blur', function () {
-      setTimeout(function () { box.className = 'suggest'; }, 160);
-    });
+    /* Picker era: focus/click opens the full-screen picker (the
+       cascade's change/onPick plumbing fires from the pick, exactly
+       as before). The blur-hide is gone — the picker owns the box. */
+    /* Fallbacks only — pickerTitleFor reads the field's own label
+       first (Tanner, 2026-11-25: label canonical, Title Case). */
+    var COMBO_TITLES = { 'sf-maker': 'Trap Manufacturer', 'sf-type': 'Trap Type', 'sf-settype': 'Set Type', 'sf-setvariation': 'Variation', 'sf-trapmodel-select': 'Size / Model' };
+    function openComboPicker() {
+      if (Picker.isOpenFor(input)) return;
+      Picker.open({
+        input: input, box: box,
+        title: pickerTitleFor(input, COMBO_TITLES[inputId]),
+        initialQuery: '', /* full list on open — the old showAll focus behavior */
+        render: function () { renderCombo(false); }
+      });
+    }
+    input.addEventListener('focus', openComboPicker);
+    input.addEventListener('click', openComboPicker);
   }
   function renderCombo(showAll) {
-    var raw = getOptions() || [];
+    var raw = (getOptions() || []).slice();
+    /* (2026-11-25): this field's bag rides into the list at once — a
+       custom remembered moments ago must show on the next opening,
+       but the option stashes (the cascade's, the detail renders')
+       rebuild on their own schedule and would hide it until the form
+       reopens. Appended customs ride last, as mergeCustomOptions
+       puts them; the next stash rebuild folds them into place. */
+    var bagList = bagValues();
+    var bagSet = {};
+    bagList.forEach(function (v) { bagSet[String(v).toLowerCase()] = 1; });
+    var haveVal = {};
+    raw.forEach(function (o) { haveVal[String(((o && typeof o === 'object') ? o.v : o)).toLowerCase()] = 1; });
+    bagList.forEach(function (v) {
+      if (!haveVal[String(v).toLowerCase()]) { raw.push(v); haveVal[String(v).toLowerCase()] = 1; }
+    });
     var values = raw.map(function (o) { return (o && typeof o === 'object') ? o.v : o; });
     comboBaseCache[inputId] = values;
-    var q = showAll ? '' : ((noneFace && input.value.trim() === 'None') ? '' : input.value.trim().toLowerCase()); /* in (Q309): the face filters as empty */
+    /* Picker era: rows render only inside an open picker session;
+       with none open, the call still refreshes the option cache
+       above (selVal's remember-guard reads it) and keeps the box
+       shut. The query is the picker's search text. */
+    if (!Picker.isOpenFor(input)) { box.className = 'suggest'; box.innerHTML = ''; return; }
+    var q = (noneFace && Picker.query().trim() === 'None') ? '' : Picker.query().trim().toLowerCase(); /* in (Q309): the face filters as empty */
     var rows = raw.filter(function (o) {
       var lbl = ((o && typeof o === 'object') ? o.label : o) || '';
       var v = (o && typeof o === 'object') ? o.v : o;
       return !q || lbl.toLowerCase().indexOf(q) !== -1 || String(v).toLowerCase().indexOf(q) !== -1;
     });
     var html = '';
+    /* (Tanner, 2026-11-25, uniform law): typed text that is not an
+       exact existing entry gets the "Add '…' to list" confirm row — the door
+       the combo/cascade pickers were missing entirely (his "Test"
+       brand search rendered a completely empty list: no rows, no way
+       to keep the text, backing out lost it). Enter in the search
+       box clicks this row, via Picker's own keydown handler. */
+    var qRaw = Picker.query().trim();
+    var exact = false;
+    raw.forEach(function (o) {
+      var v = (o && typeof o === 'object') ? o.v : o;
+      var lbl = ((o && typeof o === 'object') ? o.label : o) || '';
+      if (String(v).toLowerCase() === q || lbl.toLowerCase() === q) exact = true;
+    });
+    if (q && !exact && !(opts.noneLabel && opts.noneLabel.toLowerCase() === q)) {
+      html += '<div class="suggest-row"><button type="button" class="suggest-item suggest-confirm" data-v="' + esc(qRaw) + '">Add &ldquo;' + esc(qRaw) + '&rdquo; to list</button></div>';
+    }
     if (opts.noneLabel && (!q || opts.noneLabel.toLowerCase().indexOf(q) !== -1)) {
       html += '<div class="suggest-row"><button type="button" class="suggest-item" data-v="' + (noneFace ? 'None' : '') + '">' + esc(opts.noneLabel) + '</button></div>';
     }
     html += rows.map(function (o) {
       var v = (o && typeof o === 'object') ? o.v : o;
       var lbl = (o && typeof o === 'object') ? o.label : o;
+      /* (2026-11-25): a remembered custom wears the "In your bag"
+         tag and carries its delete-×, same as everywhere else. */
+      if (bagSet[String(v).toLowerCase()]) {
+        return '<div class="suggest-row"><button type="button" class="suggest-item" data-v="' + esc(v) + '"><span class="suggest-name suggest-name-bag"><span class="sn-text">' + esc(lbl) + '</span><span class="bag-tag">In your bag</span></span></button>' +
+          '<button type="button" class="suggest-del" data-v="' + esc(v) + '" aria-label="Remove from list">×</button></div>';
+      }
       return '<div class="suggest-row"><button type="button" class="suggest-item" data-v="' + esc(v) + '">' + esc(lbl) + '</button></div>';
     }).join('');
-    if (!html) { box.className = 'suggest'; box.innerHTML = ''; return; }
+    if (!html) { box.className = 'suggest'; box.innerHTML = ''; return; } /* picker era: an empty list just rests empty under the pinned search */
     box.innerHTML = html;
     box.className = 'suggest show';
     box.querySelectorAll('.suggest-item').forEach(function (b) {
       b.onclick = function () {
+        /* (2026-11-25): a confirmed custom is remembered at the
+           confirm — the pick IS the confirm, as in fillFrom. */
+        if (this.classList && this.classList.contains('suggest-confirm')) rememberCustom(this.getAttribute('data-v'));
         input.value = this.getAttribute('data-v');
         if (input._comboClear) input._comboClear.hidden = !input.value || (noneFace && input.value === 'None');
         box.className = 'suggest'; box.innerHTML = '';
         input.dispatchEvent(new Event('input', { bubbles: true }));
         input.dispatchEvent(new Event('change', { bubbles: true }));
         if (opts.onPick) opts.onPick(input.value);
+        Picker.close(true);
         input.blur(); /* ht (Q277): a pick finishes the field */
       };
     });
-    comboReveal(input, box); /* hr (Q273) */
+    box.querySelectorAll('.suggest-del').forEach(function (d) {
+      d.onclick = function (e) {
+        if (e && e.stopPropagation) e.stopPropagation();
+        forgetCustom(this.getAttribute('data-v'));
+        renderCombo(false);
+      };
+    });
+    /* Picker era: no reveal call — the picker IS the reveal. */
   }
   input._comboRender = renderCombo;
 }
@@ -2123,7 +2700,15 @@ function drainCombos() {
     comboAttach(c.id, c.id + '-suggest', function () { return c.options; }, { noneLabel: c.noneLabel });
   });
 }
-/* Q248: the clear × for a plain typed field that has none (Set Name model). */
+/* Q248: a clear control for a plain typed field that has none (Set Name
+   model). (2026-11-25): the control is the beside-the-box "Clear" pill
+   (makeClearPill) — EXCEPT the live search boxes: they hold no value,
+   they filter a list, so their in-box × stays (Tanner, same day: "a
+   different animal"), named here on purpose as the one inside × left. */
+/* 2026-11-25: 'mk-kind-search' leaves this list with the bespoke
+   marker-kinds sheet it filtered — Kind of sign is a picker field
+   now, and its search box is the picker's own. */
+var SEARCH_BOX_IDS = { 'history-search': 1, 'seasons-search': 1, 'landowner-search': 1, 'log-species-search': 1 };
 function ensureClearInput(input) {
   if (!input || input.closest('.clear-wrap') || input._clearWired) return;
   input._clearWired = true;
@@ -2131,13 +2716,20 @@ function ensureClearInput(input) {
   wrap.className = 'clear-wrap';
   input.parentNode.insertBefore(wrap, input);
   wrap.appendChild(input);
-  var btn = document.createElement('button');
-  btn.type = 'button';
-  btn.className = 'input-clear';
-  btn.setAttribute('aria-label', 'Clear');
-  btn.textContent = '×';
+  var btn;
+  if (SEARCH_BOX_IDS[input.id]) {
+    wrap.classList.add('search-wrap');
+    btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'input-clear';
+    btn.setAttribute('aria-label', 'Clear search');
+    btn.textContent = '×';
+    wrap.appendChild(btn);
+  } else {
+    btn = makeClearPill(wrap);
+  }
   btn.hidden = !input.value;
-  wrap.appendChild(btn);
+  input._clearPill = btn; input._clearNoneFace = false; /* load-state refresh registry — see refreshClearPill */
   btn.onclick = function (e) {
     if (e && e.stopPropagation) e.stopPropagation();
     input.value = '';
@@ -2173,19 +2765,29 @@ function renderSetNameSuggest() {
   var inp = $('sf-name'), box = $('sf-name-suggest');
   if (!inp || !box) return;
   if (inp._justFilled) { inp._justFilled = false; hideSetNameSuggest(); return; }
-  var q = inp.value.trim().toLowerCase();
-  if (!q) { hideSetNameSuggest(); return; }
-  var seen = {}, names = [];
+  /* Picker era (2026-11-25): the name list lives in the full-screen
+     picker; the query is the picker's search text. A typed name that
+     is not an existing set name gets the confirm-law "Add '…' to list" row —
+     tapping it (or Enter, via the picker's keydown) is the pick that
+     writes the field; exiting unpicked changes nothing. */
+  if (!Picker.isOpenFor(inp)) { hideSetNameSuggest(); return; }
+  var rawQ = Picker.query().trim();
+  var q = rawQ.toLowerCase();
+  var seen = {}, names = [], exact = false;
   activeSets().forEach(function (s) {
     var nm = String(s.name || '').trim();
     if (!nm) return;
     var k = nm.toLowerCase();
-    if (seen[k] || k.indexOf(q) === -1) return;
+    if (k === q) exact = true;
+    if (seen[k] || (q && k.indexOf(q) === -1)) return;
     seen[k] = true; names.push(nm);
   });
   names.sort(function (a, b) { return a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' }); });
-  if (!names.length) { hideSetNameSuggest(); return; }
-  box.innerHTML = names.map(function (n) {
+  var useHtml = (rawQ && !exact)
+    ? '<div class="suggest-row"><button type="button" class="suggest-item suggest-confirm" data-v="' + esc(rawQ) + '">Add &ldquo;' + esc(rawQ) + '&rdquo; to list</button></div>'
+    : '';
+  if (!names.length && !useHtml) { hideSetNameSuggest(); return; }
+  box.innerHTML = useHtml + names.map(function (n) {
     return '<button type="button" class="suggest-item" data-v="' + esc(n) + '">' + esc(n) + '</button>';
   }).join('');
   box.className = 'suggest show';
@@ -2197,13 +2799,13 @@ function renderSetNameSuggest() {
       updateSetNameClear();
       /* The flag is what the input render below consumes to keep the box
          shut over the value just picked. ht (Q277): no refocus — a pick
-         finishes the field, so blur instead of the old focus(). */
+         finishes the field, and the picker closes with it. */
       inp._justFilled = true;
       inp.dispatchEvent(new Event('input', { bubbles: true }));
+      Picker.close(true);
       inp.blur();
     };
   }
-  comboReveal(inp, box); /* hr (Q273) */
 }
 function wireSetNameField() {
   var inp = $('sf-name'), box = $('sf-name-suggest');
@@ -2213,27 +2815,41 @@ function wireSetNameField() {
   wrap.className = 'clear-wrap';
   inp.parentNode.insertBefore(wrap, inp);
   wrap.appendChild(inp);
-  var btn = document.createElement('button');
-  btn.type = 'button';
-  btn.className = 'input-clear';
+  /* (2026-11-25): the beside-the-box "Clear" pill — see makeClearPill.
+     The set name is the named exception to the list law (it is not a
+     list item), but it takes the same pill as every other field. */
+  var btn = makeClearPill(wrap);
   btn.id = 'sf-name-clear';
-  btn.setAttribute('aria-label', t('aria.clearsetname'));
-  btn.textContent = '×';
+  btn.setAttribute('aria-label', t('aria.clearsetname')); /* ca9: the set-name pill carries its own label, as in the beta */
   btn.hidden = !inp.value;
-  wrap.appendChild(btn);
+  inp._clearPill = btn; inp._clearNoneFace = false; /* load-state refresh registry — see refreshClearPill */
   setNameClearBtn = btn;
   btn.onclick = function (e) {
     if (e && e.stopPropagation) e.stopPropagation();
     inp.value = '';
     hideSetNameSuggest();
     updateSetNameClear();
-    inp.focus();
+    /* Picker era: no focus() — it would open the picker. */
     inp.dispatchEvent(new Event('input', { bubbles: true }));
   };
   inp.addEventListener('input', renderSetNameSuggest);
   inp.addEventListener('input', updateSetNameClear);
-  inp.addEventListener('focus', renderSetNameSuggest);
-  inp.addEventListener('blur', function () { setTimeout(hideSetNameSuggest, 160); });
+  /* Picker era (2026-11-25): the name field is a read-only trigger;
+     focus/click opens the picker on the current name as the search.
+     The old blur-hide is gone — the picker owns the box. */
+  inp.readOnly = true;
+  function openNamePicker() {
+    if (Picker.isOpenFor(inp)) return;
+    Picker.open({
+      input: inp, box: box,
+      title: pickerTitleFor(inp, 'Set Name'),
+      initialQuery: '', /* all existing names on open; typing filters or names a new one */
+      placeholder: 'Type a name or pick one',
+      render: renderSetNameSuggest
+    });
+  }
+  inp.addEventListener('focus', openNamePicker);
+  inp.addEventListener('click', openNamePicker);
 }
 
 /* ---- Q26: stacked attractant rows on the set form ----------------------
@@ -2275,13 +2891,24 @@ function renderAttrRows(field, values, minRows) {
     html += '<div class="attr-row">' +
       '<input type="text" class="attr-row-input" id="sf-' + field + '-row-' + i + '" data-attr="' + field + '"' +
       ' autocomplete="off" value="' + esc(vals[i]) + '">' +
-      (showX ? '<button type="button" class="attr-row-x" data-attr="' + field + '" data-i="' + i + '" aria-label="Remove">×</button>' : '') +
+      /* (Tanner, 2026-11-25): the row remover is a labeled "Remove"
+         pill, not a bare ×. It shows only with 2+ rows and removes
+         the whole row in one tap. (His later ruling, same day): in a
+         2+ stack Remove is the row's ONLY pill — no Clear beside it
+         (the pair squeezed the box until values truncated); a stack
+         at exactly one row is a single field and carries Clear
+         instead. The stack re-renders whole on every add/remove, so
+         the swap rides the render: add a second row and the first
+         row's Clear gives way to Remove; remove down to one and the
+         survivor's Clear returns, its value untouched. Removing a
+         row never touches the bag/list — form-side law stands. */
+      (showX ? '<button type="button" class="attr-row-x" data-attr="' + field + '" data-i="' + i + '" aria-label="Remove this row">Remove</button>' : '') +
       '</div><div class="suggest" id="sf-' + field + '-row-' + i + '-suggest"></div>';
   }
   host.innerHTML = html;
   for (var j = 0; j < vals.length; j++) {
     /* ft: the product rows are type-to-filter — nothing pops until typing. */
-    attachSuggest('sf-' + field + '-row-' + j, 'sf-' + field + '-row-' + j + '-suggest', field, true, true); /* in (Q309): noneFace */
+    attachSuggest('sf-' + field + '-row-' + j, 'sf-' + field + '-row-' + j + '-suggest', field, true, true, showX); /* in (Q309): noneFace; stacked rows (2+) get no Clear pill — Remove only */
   }
   /* Q30: refresh the bait-rule warning whenever bait rows re-render. */
   if (field === 'bait' && typeof updateBaitWarn === 'function') updateBaitWarn();
@@ -2308,17 +2935,17 @@ function renderAttrRows(field, values, minRows) {
 }
 /* ---- Q103 (2026-10-01): Tanner — GPS coordinates are hidden everywhere
    visible (screenshot-safe) unless Settings → Privacy → "Show GPS coordinates"
-   is on. The tap-to-copy footers below only render when it's on. */
+   is on. The footers below only render when it's on.
+   Item 14 (2026-11-25): Tanner — the tap-to-copy on those footers COMES OUT.
+   A man could copy his coordinates without realizing it and paste them
+   somewhere public; a screenshot serves anyone who truly wants them off
+   the page. The footers are plain read-only text now: no click handler,
+   no clipboard write, no "Copied" toast. */
 function showCoords() { return !!Store.data.showCoords; }
 function fmtCoords(lat, lng) {
   return Number(lat).toFixed(5) + ', ' + Number(lng).toFixed(5);
 }
-/* 2026-11-25 (Tanner): NO tap-to-copy coordinates — a silently copied
-   coordinate could be pasted somewhere unknowingly and disclose a trap
-   location. The footers are plain read-only text now: no click handler,
-   no clipboard write, no "Copied" toast. (Ported from the US store
-   build 2026-12-09 — the ruling was executed there only.) */
-function wireCoordsBottom(id, text) {
+function showCoordsBottom(id, text) {
   var el = $(id);
   if (!el) return;
   el.textContent = text;
@@ -2442,6 +3069,7 @@ function renderTrapTypeOptions(maker, keepKey) {
   else if (keys.indexOf(cur) >= 0) sel.value = cur;
   else sel.value = '';
   paintSelectHint(sel);
+  refreshClearPill(sel); /* a bare .value write fires no event — the pill follows the value it just wrote */
 }
 /* Maker switched: try to keep the same stored trap type across the switch. */
 function resolvedTrapType() {
@@ -2469,6 +3097,7 @@ function onMakerChange() {
   }
   paintSelectHint($('sf-maker'));
   renderTrapDetailFields();
+  refreshClearPill($('sf-type')); /* the re-map above writes sf-type bare, after renderTrapTypeOptions' own refresh */
 }
 /* Read the current dynamic trap-detail field values ('' when absent). */
 function trapDetailValues() {
@@ -2549,7 +3178,7 @@ function renderModsHtml(fam, v, forceCheck) {
     h += '</div>';
   }
   h += '<div class="mod-addrow"><input type="text" id="sf-modcustom" placeholder="Add your own modification" autocomplete="off">' +
-    '<button type="button" class="btn-ghost btn-small" id="sf-modadd">Add</button></div></div></div>';
+    '<button type="button" class="btn-ghost btn-small" id="sf-modadd">+ Add</button></div></div></div>';
   return h;
 }
 function bindModAdd() {
@@ -2745,7 +3374,10 @@ function initMap() {
      z22 map cap; tiles bypass sw.js per hh). NAIP stays as the one
      non-Mapbox aerial, now standing bare. */
   var MAPBOX_TOKEN = 'pk.eyJ1Ijoib3Bvc3N1bWZvb3RhcHAiLCJhIjoiY213bXhmaThzMDRndjMwcGxmOXpsNjUwOCJ9.v0VzgWCuGzscCePZmw2AjQ';
-  var mapboxSat = L.tileLayer('https://api.mapbox.com/styles/v1/mapbox/satellite-streets-v12/tiles/256/{z}/{x}/{y}?access_token=' + MAPBOX_TOKEN,
+  function mbTileUrl(style) {
+    return 'https://api.mapbox.com/styles/v1/mapbox/' + style + '/tiles/256/{z}/{x}/{y}?access_token=' + MAPBOX_TOKEN;
+  }
+  var mapboxSat = L.tileLayer(mbTileUrl('satellite-streets-v12'),
     { maxZoom: 22, maxNativeZoom: 19, referrerPolicy: 'unsafe-url', attribution: 'Imagery © Mapbox © OpenStreetMap © Maxar' });
   /* gy: second aerial — USDA NAIP (public domain), served as standard
      tiles by the USGS National Map's USGSImageryOnly cache. (USDA's own
@@ -2753,10 +3385,16 @@ function initMap() {
      test service — and the APFO endpoint does not answer.) Native NAIP
      detail ends near z18; past that Leaflet upscales. */
   var naip = L.tileLayer('https://basemap.nationalmap.gov/arcgis/rest/services/USGSImageryOnly/MapServer/tile/{z}/{y}/{x}',
-    { maxZoom: 22, maxNativeZoom: 18, attribution: 'Imagery © USGS' });
-  var mapboxStreet = L.tileLayer('https://api.mapbox.com/styles/v1/mapbox/streets-v12/tiles/256/{z}/{x}/{y}?access_token=' + MAPBOX_TOKEN,
+    { maxZoom: 22, maxNativeZoom: 16, attribution: 'Imagery © USGS' });
+  /* 2026-11-23 (Tanner field report, build 27): maxNativeZoom was 18,
+     but the USGS cache serves no tiles past z16 in practice — probed
+     200 through z16, 404 at z17/z18 at Tanner's location and at Des
+     Moines — so at field zoom the NAIP layer asked for tiles that do
+     not exist and painted black while every Mapbox view worked. At
+     maxNativeZoom 16 Leaflet upscales the deepest real tiles instead. */
+  var mapboxStreet = L.tileLayer(mbTileUrl('streets-v12'),
     { maxZoom: 22, maxNativeZoom: 19, referrerPolicy: 'unsafe-url', attribution: '© Mapbox © OpenStreetMap' });
-  var mapboxTopo = L.tileLayer('https://api.mapbox.com/styles/v1/mapbox/outdoors-v12/tiles/256/{z}/{x}/{y}?access_token=' + MAPBOX_TOKEN,
+  var mapboxTopo = L.tileLayer(mbTileUrl('outdoors-v12'),
     { maxZoom: 22, maxNativeZoom: 19, referrerPolicy: 'unsafe-url', attribution: '© Mapbox © OpenStreetMap' });
   mapboxSat.addTo(map);
   /* Q74 (2026-10-01): Tanner — left-side stack is layers, zoom, weather, top
@@ -2835,8 +3473,10 @@ function initMap() {
   refreshMarkers();
   /* Q188 (2026-10-18): reopen where you left off — the last map view wins
      on launch. Fresh installs (no saved view) keep the Q53 behavior:
-     home ground, else the trapping state. No auto-GPS-locate on open. */
-  if (!restoreLastView()) fitMapHome();
+     home ground, else the trapping state. No auto-GPS-locate on open.
+     Item 7 (2026-11-24): a pending state/ZIP jump outranks both — it
+     fires on this opening, exactly once, however long ago it was armed. */
+  if (!consumePendingMapJump() && !restoreLastView()) fitMapHome();
   map.on('moveend', function () {
     if (saveViewTimer) clearTimeout(saveViewTimer);
     saveViewTimer = setTimeout(saveLastView, 700);
@@ -3120,6 +3760,16 @@ function normalizeHome(d) {
     if (i === 0 && gAsked) ln.homeAsked = true;
   });
 }
+/* Item 7 (2026-11-24): every line carries a ZIP ('' when unset) and a
+   pending-map-jump flag, normalized like the home fields above so old
+   data and imported backups always have the pair. */
+function normalizeLineGround(d) {
+  (d.lines || []).forEach(function (ln) {
+    if (!ln || typeof ln !== 'object') return;
+    if (typeof ln.zip !== 'string' || !/^\d{5}$/.test(ln.zip)) ln.zip = '';
+    if (ln.jumpPending !== true) ln.jumpPending = false;
+  });
+}
 /* Q188: persist + restore the last map view. */
 var saveViewTimer = null;
 function saveLastView() {
@@ -3207,12 +3857,173 @@ function homeZipJump() {
   if (z.length < 5) { toast('Type a 5-digit ZIP.'); return; }
   var ll = (typeof zipLookup === 'function') ? zipLookup(z) : null;
   if (!ll) { toast('That ZIP is not on the list — drag the map instead.'); return; }
-  /* iq: same zoom clamp as homeCityJump — the old line kept the
-     current zoom, so from a wide view the "jump" re-centred without
-     ever arriving anywhere (the Canada build's ca11 postal fix). */
+  /* iq: same zoom clamp as homeCityJump — the old line kept the current
+     zoom, so from a wide view the "jump" re-centred without ever arriving. */
   if (map) map.setView([ll.lat, ll.lng], Math.min(Math.max(map.getZoom(), 11), 12));
   $('home-bar-prompt').textContent = t('home.jumped', { place: z });
   toast('Jumped to ZIP ' + z + '.');
+}
+
+/* ================= Item 7. STATE / ZIP MAP JUMP =================
+   Tanner's rulings, 2026-11-24: changing the active line's state in
+   Settings → Where You Trap re-rules Seasons and everything textual
+   at once, but the map kept opening on the old ground. Now a state
+   change ARMS a jump, and the NEXT opening of the Map goes to the new
+   state — once, then the map behaves as it always has. A ZIP box
+   under the state picker names the line's actual ground: the state
+   FOLLOWS the ZIP (through the same one door below), and the jump
+   lands on the ZIP at a working zoom. Home never moves. */
+
+/* ZIP -> state by 3-digit prefix (the USPS sectional-center layout).
+   Validated against the bundled ZIPDB: every prefix's median ZIP
+   lands inside its assigned state's bounds, and 99.6% of individual
+   ZIPs fall inside their prefix-state's bounds (the rest are
+   rectangle-corner artifacts at state lines). Prefixes that are not
+   one of the 50 states in this app — DC, PR, GU, APO/FPO — return
+   null, as do unassigned prefixes. Named exceptions first: 005 is
+   Holtsville NY (IRS), 398/399 are Georgia pockets served from
+   Florida/Atlanta sort centers, 733 is Austin TX, 885 is El Paso TX. */
+var ZIP3_STATE_RANGES = [
+  [10, 27, 'MA'], [28, 29, 'RI'], [30, 38, 'NH'], [39, 49, 'ME'], [50, 59, 'VT'], [60, 69, 'CT'], [70, 89, 'NJ'],
+  [100, 149, 'NY'], [150, 196, 'PA'], [197, 199, 'DE'], [206, 219, 'MD'], [220, 246, 'VA'], [247, 268, 'WV'],
+  [270, 289, 'NC'], [290, 299, 'SC'], [300, 319, 'GA'], [320, 339, 'FL'], [341, 349, 'FL'],
+  [350, 369, 'AL'], [370, 385, 'TN'], [386, 397, 'MS'], [400, 427, 'KY'], [430, 459, 'OH'], [460, 479, 'IN'], [480, 499, 'MI'],
+  [500, 528, 'IA'], [530, 549, 'WI'], [550, 567, 'MN'], [570, 577, 'SD'], [580, 588, 'ND'], [590, 599, 'MT'],
+  [600, 629, 'IL'], [630, 658, 'MO'], [660, 679, 'KS'], [680, 693, 'NE'], [700, 714, 'LA'], [716, 729, 'AR'],
+  [730, 749, 'OK'], [750, 799, 'TX'], [800, 816, 'CO'], [820, 831, 'WY'], [832, 838, 'ID'], [840, 847, 'UT'],
+  [850, 865, 'AZ'], [870, 884, 'NM'], [889, 898, 'NV'], [900, 961, 'CA'],
+  [967, 968, 'HI'], [970, 979, 'OR'], [980, 994, 'WA'], [995, 999, 'AK']
+];
+var ZIP3_STATE_EXCEPTIONS = { '005': 'NY', '398': 'GA', '399': 'GA', '733': 'TX', '885': 'TX' };
+function zipStateCode(zip) {
+  var z = String(zip || '').replace(/\D/g, '').slice(0, 5);
+  if (z.length < 5) return null;
+  var p = z.slice(0, 3);
+  if (Object.prototype.hasOwnProperty.call(ZIP3_STATE_EXCEPTIONS, p)) return ZIP3_STATE_EXCEPTIONS[p];
+  var n = parseInt(p, 10);
+  for (var i = 0; i < ZIP3_STATE_RANGES.length; i++) {
+    if (n >= ZIP3_STATE_RANGES[i][0] && n <= ZIP3_STATE_RANGES[i][1]) return ZIP3_STATE_RANGES[i][2];
+  }
+  return null;
+}
+
+var ZIP_HINT = 'Optional. The map jumps to this ground the next time you open it — and the state above follows the ZIP.';
+function setZipNote(msg) {
+  var el = $('settings-zip-note');
+  if (el) el.textContent = msg || ZIP_HINT;
+}
+/* The value the ZIP box last committed AS (Tanner, 2026-11-25):
+   the box auto-commits the moment the fifth digit lands, and the
+   'change' that fires when the field then blurs carries that same
+   value — it must not commit a second time. renderSettingsZip is
+   the one door that writes the box from data (line switches, state
+   changes, Settings renders), so it re-syncs the tracker: whatever
+   the box shows from data is, by definition, already committed. */
+var settingsZipCommitted = null;
+function renderSettingsZip() {
+  var inp = $('settings-zip');
+  if (!inp) return;
+  var al = activeLine();
+  inp.value = al && al.zip ? al.zip : '';
+  settingsZipCommitted = inp.value;
+  setZipNote('');
+}
+/* ONE door for changing the active line's trapping state: the
+   Settings picker and the ZIP box both come through here, so every
+   effect of a state change fires identically either way — Seasons
+   re-rule, the mismatch alert re-evaluates, and the map jump arms.
+   The map itself does NOT move here (the Q110 fitMapHome-on-change
+   yields to this ruling): the jump is stored on the line, survives a
+   relaunch, and fires once on the next map opening. State and ZIP
+   never disagree after an edit — a ZIP belonging to another state
+   is cleared by a state change. */
+function applyLineStateChange(code) {
+  var al = activeLine();
+  if (!code || !al || !stateEntry(code)) return false;
+  var changed = code !== al.state;
+  al.state = code;
+  if (al.zip && zipStateCode(al.zip) !== code) al.zip = '';
+  al.jumpPending = true;
+  Store.save();
+  var sel = $('settings-state');
+  if (sel && sel.value !== code) sel.value = code;
+  renderSettingsZip();
+  renderSeasons('');
+  /* Tanner 2026-09-30: the state-mismatch alert must re-evaluate now —
+     otherwise it sits on screen after the state was just fixed in Settings. */
+  checkStateMismatch(lastStateInfo);
+  if (changed) {
+    var e = stateEntry(code);
+    toast('Trapping state is now ' + (e ? e.name : code) + '.');
+  }
+  return changed;
+}
+function settingsZipChanged() {
+  var inp = $('settings-zip');
+  if (!inp) return;
+  var al = activeLine();
+  if (!al) return;
+  var raw = inp.value.trim();
+  var z = raw.replace(/\D/g, '').slice(0, 5);
+  if (!raw) {
+    /* Clearing the box by hand re-arms the jump to the state target. */
+    if (al.zip) { al.zip = ''; al.jumpPending = true; Store.save(); }
+    inp.value = '';
+    setZipNote('');
+    return;
+  }
+  var ll = z.length === 5 && typeof zipLookup === 'function' ? zipLookup(z) : null;
+  var code = ll ? zipStateCode(z) : null;
+  if (!ll || !code || !stateEntry(code)) {
+    /* Unknown ZIP: a gentle note, and nothing else moves. */
+    inp.value = al.zip || '';
+    setZipNote('That ZIP is not on the list — state and map stay as they are.');
+    return;
+  }
+  var stateChanged = code !== al.state;
+  al.zip = z;
+  applyLineStateChange(code); /* the state follows the ZIP, through the one door */
+  if (!stateChanged) setZipNote('The map jumps to ZIP ' + z + ' the next time you open it.');
+}
+
+var ZIP_JUMP_ZOOM = 12; /* a ZIP's ground at a working, town-scale zoom */
+/* Consume the pending jump, exactly once, on a map opening. Target,
+   in order: (a) the line's own sets that lie in the line's (new)
+   state — fit them; sets outside the state never pull the jump back;
+   (b) the line's ZIP point; (c) the state itself, fit to its bounds
+   (the first-run framing). Returns false — leaving the flag armed —
+   when there is no jump or no map yet. */
+function consumePendingMapJump() {
+  var l = activeLine();
+  if (!l || !l.jumpPending) return false;
+  if (!map || typeof L === 'undefined') return false;
+  l.jumpPending = false;
+  Store.save();
+  map.invalidateSize();
+  var b = STATE_BOUNDS[l.state];
+  if (b) {
+    var pts = [];
+    (Store.data.sets || []).forEach(function (s) {
+      if (s.lineId !== l.id || !isFinite(+s.lat) || !isFinite(+s.lng)) return;
+      if (+s.lat >= b[0] && +s.lat <= b[2] && +s.lng >= b[1] && +s.lng <= b[3]) pts.push([+s.lat, +s.lng]);
+    });
+    if (pts.length) {
+      map.fitBounds(pts, { padding: [40, 40], maxZoom: 15 });
+      saveLastView();
+      return true;
+    }
+  }
+  if (l.zip) {
+    var ll = (typeof zipLookup === 'function') ? zipLookup(l.zip) : null;
+    if (ll) {
+      map.setView([ll.lat, ll.lng], ZIP_JUMP_ZOOM);
+      saveLastView();
+      return true;
+    }
+  }
+  fitMapToState();
+  saveLastView();
+  return true;
 }
 /* Q186 (2026-10-18): the home picker's third way in — type a US city.
    Matches come from the bundled on-device city list (js/citydb.js,
@@ -3224,7 +4035,7 @@ function cityMatches(q) {
      tier, the user's own state comes first, then largest population
      (CITYDB is pre-sorted by population) — a trapper typing "jefferson"
      in Iowa means Jefferson, Iowa, not Jefferson City. */
-  /* it (2026-12-04, sweep D1): rank by the ACTIVE LINE's state, falling
+/* it (2026-12-04, sweep D1): rank by the ACTIVE LINE's state, falling
      back to Store.data.state — mirroring the Canada tree. Onboarding
      stores the pick on the line only, so the old line read a state that
      was never written and own-state ranking never engaged. */
@@ -3771,6 +4582,33 @@ function locateMe() {
 
 /* ================= 7. SETS ================= */
 var editingSetId = null, pendingCoords = null, pendingSetPhotos = [], editSetPhotos = [], formNoteEntries = [];
+/* (2026-11-25): a NEW set's provisional memo owner — minted at
+   openSetForm, adopted as the set's own id at save, dropped with its
+   memos on an unsaved close. See the note in openSetForm. */
+var pendingSetMemoId = null;
+/* (Tanner's ruling, 2026-11-24): "Keep my typing in the sheet, clear it
+   when the sheet closes." The set form's suggestion boxes hold RAW text —
+   there is no commit event: a pick (fillFrom) only fills the box, and at
+   save collectAttrRows reads whatever text sits in each row. That raw-text
+   read WAS the custom-entry route for attractants (Q11/Q12), so the SAVE
+   door could not tell a search fragment ("D") from a novel custom entry.
+   The ABANDON door is settled here: openSetForm snapshots what every
+   suggestion box opened with, and closeSheets — when the set form goes
+   away WITHOUT a save — restores the snapshot, so unpicked search text
+   never lingers in the form as an entry. Typing is untouched while the
+   sheet is open, sponsor-bio detour included (the bio is a modal over
+   the sheet; the sheet never closes under it).
+   (Item 7, Tanner's ruling later the same day): the SAVE door is settled
+   too — typed text now needs a CONFIRM before a save keeps it. A box
+   keeps its text at save only if the value was there when the form
+   opened, was picked from the list, or was confirmed (the "Add … to list" row
+   in the suggestion list, or Enter). settleSetFormForSave reverts every
+   other box to its opened-with value BEFORE any reader runs, so a scrap
+   is never saved and never remembered in the bag; a confirmed custom
+   entry rides the old road exactly as before (on the set, in the bag). */
+var setFormSnapshot = null, setFormSaved = false, setFormOpening = false;
+var setFormCommits = {}; /* set-form input id -> value confirmed this session (pick / "Add … to list" row / Enter) */
+var setFormSaveReverts = 0; /* boxes reverted by the save settle; the note toast after a save reads it */
 var setFormOpenSeq = 0, modsRenderSeq = -1; /* Q204: mods fold state is per form-open */
 var setMissingReason = null;
 
@@ -3839,6 +4677,7 @@ var SPONSORS = [
     badge: 'assets/sponsors/pine-hollow.png',
     brandLogo: 'assets/sponsors/pine-hollow.png',
     story: ['Pine Hollow Trapping and Supplies is a family-run trapping supply company in Arkansas, and Opossum Foot\u2019s founding sponsor and first distribution partner.'],
+    couponCode: 'Opossum10',
     products: [
       { name: 'Ghost Dancer', section: 'bait' },
       { name: 'Medicine Man', section: 'bait' },
@@ -3881,6 +4720,7 @@ var SPONSORS = [
     badge: 'assets/sponsors/kansas-trapline.png',
     brandLogo: 'assets/sponsors/kansas-trapline.png',
     story: ['Kansas Trapline Products makes baits and lures for trappers, sold alongside Pine Hollow as a founding sponsor partner.'],
+    couponCode: 'Opossum10',
     products: [
       { name: 'Last Stop', section: 'bait' },
       { name: 'Felines Revenge', section: 'bait' },
@@ -3986,6 +4826,11 @@ function openSponsorBio(id) {
       return '<div class="sp-bio-prod"><div class="sp-bio-prodname">' + esc(pr.name) + '</div>' +
         ((tier >= 2 && pr.description) ? '<div class="sp-bio-proddesc dim">' + esc(pr.description) + '</div>' : '') + '</div>';
     }).join('') +
+    (sp.couponCode && typeof Unlock !== 'undefined' && Unlock.isUnlocked()
+      ? '<div class="sp-bio-coupon"><div class="sp-bio-coupon-label">Trapper discount</div>' +
+        '<div class="sp-bio-coupon-code">' + esc(sp.couponCode) + '</div>' +
+        '<div class="sp-bio-coupon-note">10% off baits and lures — use the code at checkout.</div></div>'
+      : '') +
     (sp.url
       ? '<a class="sp-bio-visit" href="' + esc(sp.url) + '" target="_blank" rel="noopener">Visit Website</a>'
       : '') +
@@ -3993,7 +4838,7 @@ function openSponsorBio(id) {
     '</div>';
   showModal(html);
   $('modal').classList.add('sponsor-sheet');
-  $('m-sp-x').onclick = function () { $('modal').classList.remove('sponsor-sheet'); closeModal(); };
+  $('m-sp-x').onclick = function () { $('modal').classList.remove('sponsor-sheet'); closeModal(); settleSetFormAfterDetour(); };
 }
 
 /* fh (2026-11-14, Tanner's ruling): the map-banner logos are display-only
@@ -4002,14 +4847,150 @@ function openSponsorBio(id) {
    Website link inside a bio sheet. (The fg build wired the banner logos to
    open the bio; Tanner caught it on his phone.) */
 
+/* (2026-11-24 ruling): what the set form's suggestion boxes opened with —
+   the attractant rows' raw values (empty rows ride as their 'None' face)
+   plus the two single attachSuggest boxes in the form (trap model,
+   missing detail). Captured at the end of openSetForm, once every field
+   has landed. */
+function captureSetFormSnapshot() {
+  var snap = { rows: {}, trapmodel: null, missingDetail: null };
+  ATTRACTANT_KEYS.forEach(function (f) {
+    var host = $('sf-' + f + '-rows'), vals = [];
+    if (host) {
+      var inputs = host.querySelectorAll('.attr-row-input');
+      for (var i = 0; i < inputs.length; i++) vals.push(inputs[i].value);
+    }
+    snap.rows[f] = vals;
+  });
+  var tm = $('sf-trapmodel'); if (tm) snap.trapmodel = tm.value;
+  var md = $('sf-missing-detail'); if (md) snap.missingDetail = md.value;
+  return snap;
+}
+/* Called from closeSheets when sheet-setform goes away. A saved form
+   (setFormSaved, flagged by saveSetForm just before its own close) keeps
+   what it saved. Any other close — the ×, the scrim, another sheet
+   opening over it — restores the opened-with snapshot, so a fragment
+   typed as a search and never picked is gone from the form, not sitting
+   in a row dressed as an entry. */
+function settleSetFormOnClose() {
+  if (setFormOpening) return; /* openSetForm is mid-open; its renders rule */
+  if (setFormSaved) { setFormSaved = false; setFormSnapshot = null; return; }
+  /* (2026-11-25): an unsaved close drops the New Set's staged memos —
+     they sit under a provisional owner the save never adopted, and no
+     set will ever bear that id. */
+  if (pendingSetMemoId) { var pmId = pendingSetMemoId; pendingSetMemoId = null; dropMemosForOwner(pmId, 'setId'); }
+  setFormSaveReverts = 0; /* an unsaved close buries any pending revert note */
+  var snap = setFormSnapshot; setFormSnapshot = null;
+  if (!snap) return;
+  ATTRACTANT_KEYS.forEach(function (f) {
+    if (snap.rows[f]) renderAttrRows(f, snap.rows[f]);
+  });
+  var tm = $('sf-trapmodel'); if (tm && snap.trapmodel != null) tm.value = snap.trapmodel;
+  var md = $('sf-missing-detail'); if (md && snap.missingDetail != null) md.value = snap.missingDetail;
+  applyNoneFaces();
+}
+
+/* (Item 7): what a set-form suggestion box opened with, by input id —
+   the snapshot's per-row values for attractant rows, the captured
+   singles otherwise. null when the id is not a settled box. */
+function setFormOpenedValue(input) {
+  var snap = setFormSnapshot;
+  if (!snap || !input) return null;
+  if (input.id === 'sf-trapmodel') return snap.trapmodel;
+  if (input.id === 'sf-missing-detail') return snap.missingDetail;
+  var m = /^sf-(bait|lure|urine|visual|audio|other)-row-(\d+)$/.exec(input.id || '');
+  if (m && snap.rows[m[1]]) { var v = snap.rows[m[1]][+m[2]]; return v == null ? null : v; }
+  return null;
+}
+/* (Item 7): does this box's text survive a save? Empty and the None face
+   always pass (clearing a box is a deliberate act, not an entry); text
+   passes when it is the opened-with value or a confirmed commit. */
+function suggestBoxKept(input) {
+  var t = (input.value || '').trim();
+  if (!t) return true;
+  if (input._noneFace && t === 'None') return true;
+  if (typeof setFormCommits !== 'undefined' && setFormCommits[input.id] === t) return true;
+  var o = setFormOpenedValue(input);
+  if (o != null && t.toLowerCase() === String(o).trim().toLowerCase()) return true;
+  return false;
+}
+/* (Item 7): run at the top of saveSetForm, before any reader touches the
+   boxes. Every unconfirmed box reverts to what it opened with (or its
+   None face), so collectAttrRows / trapDetailValues / the missing-detail
+   read only ever see kept values — a scrap is neither saved nor filed
+   into the bag by rememberAttractants / rememberEntry. */
+function settleSetFormScraps() {
+  var reverts = 0;
+  function settleOne(input) {
+    if (!input || suggestBoxKept(input)) return;
+    var o = setFormOpenedValue(input);
+    input.value = (o != null && String(o).trim()) ? o : (input._noneFace ? 'None' : '');
+    reverts++;
+  }
+  ATTRACTANT_KEYS.forEach(function (f) {
+    var host = $('sf-' + f + '-rows');
+    if (!host) return;
+    var inputs = host.querySelectorAll('.attr-row-input');
+    for (var i = 0; i < inputs.length; i++) settleOne(inputs[i]);
+  });
+  settleOne($('sf-trapmodel'));
+  settleOne($('sf-missing-detail'));
+  return reverts;
+}
+function settleSetFormForSave() {
+  var reverts = settleSetFormScraps();
+  setFormSaveReverts += reverts;
+  return reverts;
+}
+/* (Finding #4, Tanner on Build 74): a modal detour over the set form —
+   the sponsor bio, the photo viewer — ends the box interaction the same
+   way save and close do. He typed "f" in the Urine box, read a sponsor
+   bio, came back, and the "f" was still sitting there; his law is the
+   scrap lives only while he is actively working in the box. Returning
+   from the detour settles every box silently (the close-settle is silent
+   too): unconfirmed scraps revert to their opened-with value; picked,
+   Use-row/Enter-confirmed, and opened-with values are untouched. A mere
+   field switch inside the sheet is mid-work and never settles. The
+   guard keeps the call a no-op when the set form is not the surface
+   underneath (bios also open from the Scorecard and the lists). */
+function settleSetFormAfterDetour() {
+  if (setFormOpening) return;
+  if (!setFormSnapshot) return;
+  var sf = $('sheet-setform');
+  if (!sf || !sf.classList.contains('show')) return;
+  settleSetFormScraps();
+}
+/* (Item 7): after a save that reverted anything, one plain note follows
+   the save's own toast — the set saved; the unconfirmed text did not. */
+function noteSaveReverts() {
+  if (!setFormSaveReverts) return;
+  setFormSaveReverts = 0;
+  setTimeout(function () { toast("Some typed text wasn't confirmed and wasn't saved."); }, 3400);
+}
+
 function openSetForm(coords, setId) {
+  setFormOpening = true; /* the settle hook stands down until the open lands */
   setFormOpenSeq++;
   editingSetId = setId || null;
+  /* (2026-11-25): if a previous New Set session's provisional memo
+     owner somehow lingered (its settle never ran), drop its memos
+     before minting a fresh one — a provisional id no set bears owns
+     nothing worth keeping. */
+  if (pendingSetMemoId && !getSet(pendingSetMemoId)) dropMemosForOwner(pendingSetMemoId, 'setId');
+  /* A NEW set's memos stage under a provisional owner id, minted
+     here: the memo block renders on New Set as on Edit Set, records
+     land under this id, saveSetForm adopts it as the set's own id,
+     and an unsaved close drops them (settleSetFormOnClose). */
+  pendingSetMemoId = setId ? null : uid('s');
   pendingCoords = coords || null;
   var s = setId ? getSet(setId) : null;
   /* Carry-forward: a new set starts as a copy of the last set on this line —
      same rig, next number. Name still gets the smart number; status/date stay fresh. */
-  var tmpl = s ? null : lastSetOnLine();
+  /* 2026-12-12 (Tanner): Settings → "New set starts". Blank opens the
+     form with no template at all — the way the first set on a line
+     opens. Carry over (the default) is the standing behaviour. Edit mode
+     never consults the choice: s is set, so tmpl stays null either way. */
+  var tmpl = s ? null : (Store.data.newSetStart === 'blank' ? null : lastSetOnLine());
   /* Q162 (2026-10-06): Tanner — a field toggled off in Settings carries
      nothing forward: the new set starts blank there even when the last set
      had a value. Edit mode is untouched (it shows the set's real data). */
@@ -4096,13 +5077,22 @@ function openSetForm(coords, setId) {
      the read-only summary no longer carries the pickers. */
   pendingSetPhotos = [];
   editSetPhotos = [];
+  /* (2026-11-25, Tanner — "My voice memo is gone" on a New Set with
+     every toggle on): the wrap used to hide unless editingSetId —
+     Q71's edit-only design, because a memo record needs an existing
+     owner id. The provisional owner above retires that gate: the
+     block renders on New and Edit alike, and the voice toggle still
+     governs it through applyFeatureToggles' display rule, exactly as
+     it governed the edit form. */
   var memoWrap = $('setform-memos');
-  if (memoWrap) memoWrap.hidden = !editingSetId;
+  if (memoWrap) memoWrap.hidden = false;
   var seBtn = $('btn-se-memo');
-  if (seBtn) seBtn.innerHTML = memoIdleHtml();
+  if (seBtn) seBtn.innerHTML = MEMO_IDLE_HTML;
   if (editingSetId) {
     loadSetPhotos(editingSetId, function (sp) { editSetPhotos = sp; renderPendingSetPhotos(); refreshNotesBox('setform-notessec', 'sf-notes', 'se-memos', 'sf-photos'); /* Q99 */ });
     renderMemos(editingSetId, 'se-memos', true);
+  } else if (pendingSetMemoId) {
+    renderMemos(pendingSetMemoId, 'se-memos', true);
   }
   renderPendingSetPhotos();
   refreshNotesBox('setform-notessec', 'sf-notes', 'se-memos', 'sf-photos'); /* Q99 */
@@ -4112,10 +5102,17 @@ function openSetForm(coords, setId) {
   applySetFieldToggles();
   /* Q103: quiet coords at the bottom when the Privacy toggle is on — what the form will save */
   var fc = s ? { lat: s.lat, lng: s.lng } : pendingCoords;
-  wireCoordsBottom('setform-coords-bottom', showCoords() &&
+  showCoordsBottom('setform-coords-bottom', showCoords() &&
     (fc && isFinite(+fc.lat) && isFinite(+fc.lng)) ? fmtCoords(fc.lat, fc.lng) : '');
   applyNoneFaces(); /* in (Q309) */
+  /* (2026-11-24 ruling): snapshot what the suggestion boxes opened with,
+     so an unsaved close can settle them back to it. */
+  setFormSnapshot = captureSetFormSnapshot();
+  setFormCommits = {}; /* (item 7): no confirms yet this session */
+  setFormSaveReverts = 0;
+  setFormSaved = false;
   openSheet('sheet-setform');
+  setFormOpening = false;
 }
 
 /* in (Q309): None is the face of empty. After a form's values land,
@@ -4355,13 +5352,13 @@ function renderHistActivity() {
   activityArr().forEach(function (a) {
     if (a.lineId !== lineId) return;
     var s = getSet(a.setId);
-    items.push({ ts: a.ts || 0, kind: a.kind, title: actTitle(a.kind), lines: a.lines || [], weather: a.weather || null, setName: s ? s.name : '' });
+    items.push({ ts: a.ts || 0, kind: a.kind, title: ACTIVITY_KIND_TITLES[a.kind] || 'Activity', lines: a.lines || [], weather: a.weather || null, setName: s ? s.name : '' });
   });
   (Store.data.logs || []).forEach(function (l) {
     if (!l.otherType) return;
     var s = getSet(l.setId);
     if (!s || s.lineId !== lineId) return;
-    var t = otherLabel(l.otherType);
+    var t = OTHER_LABELS[l.otherType] || 'Other event';
     var line = t + (l.species ? ' — ' + l.species : '') + (l.notes ? ' · ' + l.notes : '');
     items.push({ ts: l.createdAt || 0, date: l.date || '', kind: 'event', title: t, lines: [line], weather: l.weather || null, setName: s.name });
   });
@@ -4398,7 +5395,7 @@ function renderHistActivity() {
   return html;
 }
 
-function saveSetForm() {
+function saveSetForm(overwriteConfirmed) {
   var name = $('sf-name').value.trim();
   var status = $('sf-status').value;
   var dateSet = $('sf-date').value;
@@ -4410,18 +5407,67 @@ function saveSetForm() {
   if (!dateSet) { showSetFormError('Date set is required — pick the date.'); return; }
   if (status === 'missing' && !setMissingReason) { showSetFormError('Pick why this set is missing.'); return; }
   hideSetFormError();
+  /* (Item 7, 2026-11-24): unconfirmed typed text in the suggestion boxes
+     reverts BEFORE any reader sees the boxes — see settleSetFormForSave.
+     Runs ahead of the duplicate-name check too, so a "Save over it"
+     re-entry settles an already-settled form and changes nothing. */
+  settleSetFormForSave();
   /* fg / Lefty note 2 (2026-11-11): duplicate set names are blocked with a
      popup — two sets can't share a name, or the History and map get
      ambiguous. Compare trimmed, case-insensitive; the set being edited is
      allowed to keep its own name. The auto-numbered name from nextSetName
      passes through the same check. */
   var dupSet = null;
-  for (var di = 0; di < Store.data.sets.length; di++) {
-    var ds = Store.data.sets[di];
-    if (editingSetId && ds.id === editingSetId) continue;
-    if (String(ds.name || '').trim().toLowerCase() === name.toLowerCase()) { dupSet = ds; break; }
+  /* (Item 20, Option D-A, 2026-11-25, Tanner): an edit that keeps the
+     set's OWN name passes silently. The guard's quarrel is with TAKING
+     a name, not with HOLDING one — the import's duplicate piles (now
+     numbered at the door, item 20-C) made every innocent edit of a
+     same-name set demand an overwrite decision against a different
+     set. The comparison is the guard's own: trimmed, case-insensitive,
+     against the edited set's stored name. Renaming INTO another set's
+     name still runs the scan below and walls exactly as before; a new
+     set has no own name and is unchanged. */
+  var keepsOwnName = false;
+  /* (2026-11-25 evening, Tanner — the per-line ruling): the name guard
+     lives on the line this set belongs to, and NOWHERE else. A save
+     must never be blocked by — and a confirmed overwrite must never
+     delete — a set on another line. Field case (Build 105 test):
+     renaming a set on the Test line to match its same-line neighbor,
+     the old app-wide scan found a same-name set on the 2025-2026 line
+     first (storage order), named IT in both dialogs, and deleted it,
+     while the neighbor beside the edited set stood untouched. The
+     guard's line: the edited set's own line, or the active line for
+     a new set (which is where it lands — see ns.lineId below). */
+  var guardLineId = null;
+  if (editingSetId) {
+    for (var oi = 0; oi < Store.data.sets.length; oi++) {
+      if (Store.data.sets[oi].id === editingSetId) {
+        keepsOwnName = String(Store.data.sets[oi].name || '').trim().toLowerCase() === name.toLowerCase();
+        guardLineId = Store.data.sets[oi].lineId;
+        break;
+      }
+    }
   }
-  if (dupSet) {
+  if (guardLineId === null || guardLineId === undefined) guardLineId = activeLineId();
+  if (!keepsOwnName) {
+    for (var di = 0; di < Store.data.sets.length; di++) {
+      var ds = Store.data.sets[di];
+      if (editingSetId && ds.id === editingSetId) continue;
+      if (ds.lineId !== guardLineId) continue; /* per-line ruling: other lines are invisible to this guard */
+      if (String(ds.name || '').trim().toLowerCase() === name.toLowerCase()) { dupSet = ds; break; }
+    }
+  }
+  /* (Item 16, 2026-11-25): overwriteConfirmed === true means this save
+     is the re-entry from confirmSaveOverSet's "Delete it and save mine"
+     — the bearer named there has already been purged, and the user has
+     already answered the duplicate question for THIS save, so the
+     guard stands down and the save completes in the same pass. The
+     strict === true is load-bearing: btn-save-set's onclick passes the
+     click event in as the first argument, and a truthy event must
+     never disarm the guard. Any FURTHER same-name bearers (an import
+     can plant many) are left standing — clearing them is a policy
+     call, not this guard's. */
+  if (dupSet && overwriteConfirmed !== true) {
     /* hp (Q270, Tanner 2026-11-21): the warning NAMES the line the
        living set sits on — the old modal never said where it was, so a
        name deleted on one line still blocked on another — and offers
@@ -4511,8 +5557,10 @@ function saveSetForm() {
       }).catch(function () { /* noop */ });
     });
     pendingSetPhotos = [];
+    setFormSaved = true; /* (2026-11-24): this close is a save — the settle hook stands down */
     closeSheets(); switchTab('map'); /* Q76 (2026-10-01): Tanner — saving an edit goes back to the map, not the set detail. */
     toast('Set updated.');
+    noteSaveReverts(); /* (item 7): the unconfirmed-text note, if the settle reverted anything */
     /* B32: no backfill prompt — old catches keep what they had; only new
        catches inherit the set's current attractants. */
     rememberAttractants(s);
@@ -4520,7 +5568,10 @@ function saveSetForm() {
     if (!pendingCoords) { toast('No location for this set.'); return; }
     stageComposerNote(); /* ga: file any note still in the box before building the record */
     var ns = {
-      id: uid('s'), name: name,
+      /* (2026-11-25): the new set adopts the provisional memo owner
+         as its own id, so memos recorded on the New Set form are
+         already filed under it — no re-keying pass. */
+      id: pendingSetMemoId || uid('s'), name: name,
       lat: pendingCoords.lat, lng: pendingCoords.lng, county: null,
       trapType: nrt.t,
       trapMaker: ntd.trapMaker,
@@ -4553,7 +5604,9 @@ function saveSetForm() {
     if (ns.status === 'pulled') ns.datePulled = ns.dateSet;
     ns.lineId = activeLineId();
     Store.data.sets.push(ns);
+    pendingSetMemoId = null; /* adopted — the staged memos' owner is a real set now */
     recordActivity(ns, 'created', ['Set created']); /* Q272: the trail's first entry */
+    setFormSaved = true; /* (2026-11-24): this close is a save — the settle hook stands down */
     Store.save(); refreshMarkers(); closeSheets();
     if (ns.trapModel) rememberEntry('trapmodel', ns.trapModel); /* Q12 */
     if (ns.missingDetail) rememberEntry('missingdetail', ns.missingDetail); /* Q12 */
@@ -4567,6 +5620,7 @@ function saveSetForm() {
     });
     pendingSetPhotos = [];
     toast('Set saved.');
+    noteSaveReverts(); /* (item 7): the unconfirmed-text note, if the settle reverted anything */
     /* county lookup in background */
     reverseGeocode(ns.lat, ns.lng).then(function (info) {
       if (info.county) { ns.county = info.county; Store.save(); }
@@ -4638,8 +5692,9 @@ function openSetDetail(id) {
   if (!s) return;
   detailSetId = id;
   $('sd-name').textContent = s.name;
-  /* Q103: quiet tap-to-copy coords at the bottom, only when the Privacy toggle is on */
-  wireCoordsBottom('sd-coords-bottom', showCoords() ? fmtCoords(s.lat, s.lng) : '');
+  /* Q103: quiet coords at the bottom, only when the Privacy toggle is on.
+     Item 14: display only — no tap-to-copy (see showCoordsBottom). */
+  showCoordsBottom('sd-coords-bottom', showCoords() ? fmtCoords(s.lat, s.lng) : '');
   var st = normStatus(s.status);
   /* Q103d: no county badge — the county rides on the Location row instead. */
   $('sd-badges').innerHTML =
@@ -4748,6 +5803,9 @@ function renderSetNotes(s) {
   var es = setNoteEntries(s);
   if (!es.length) { el.textContent = '—'; return; }
   el.innerHTML = es.slice().reverse().map(noteEntryHTML).join('');
+  el.querySelectorAll('.note-entry .entry-head').forEach(function (h) {
+    h.onclick = function () { h.parentElement.classList.toggle('expanded'); };
+  });
 }
 function renderFormNoteEntries() {
   var box = $('sf-note-entries');
@@ -4882,7 +5940,7 @@ function deleteLog(logId) {
   }
   if (!l) return;
   var label = l.otherType
-    ? (otherLabel(l.otherType)) + (l.species ? ' — ' + l.species : '')
+    ? (OTHER_LABELS[l.otherType] || 'Other event') + (l.species ? ' — ' + l.species : '')
     : (normCount(l) + ' × ' + (l.species || 'Unknown'));
   var s = l.setId ? getSet(l.setId) : null;
   var linkedMemoIds = logMemoIds(l);
@@ -4942,6 +6000,17 @@ var logSheetLive = false;
    that's what happens, and switching stays one tap away. logOtherType
    keeps its 'sprung' default. */
 var logEventType = 'catch', logOtherType = 'sprung';
+/* 2026-11-26 (Tanner, from Jeff Gareri's field report): the Catch species
+   list carries an "Other animal" door — an animal that is not on the
+   state's list (his armadillo, then a squirrel) logs as a real CATCH under
+   its own typed name, badged Not regulated, and the name is remembered
+   ('catchspecies', Q12-scoped to this field) so it stands as a card in the
+   list next time. logOtherAnimal = the Other animal card is picked and the
+   name comes from #log-species-custom; logSpeciesCustom = the picked
+   logSpecies is one of the remembered names, not a catalog species. The
+   Sept 2023 "Other" design had landed under Other event only, where it
+   never counted as a catch — this is the same door, in the Catch room. */
+var logOtherAnimal = false, logSpeciesCustom = false;
 var OTHER_LABELS = { 'sprung': 'Sprung', 'non-native': 'Non-native animal', 'non-game': 'Non-target animal', 'domestic': 'Domestic animal', 'fur': 'Fur', 'animal-part': 'Animal part', 'empty': 'Empty — nothing changed', 'other': 'Other' };
 
 /* Notes placeholder nudge: the catch-all 'Other' subtype gets a descriptive
@@ -4972,6 +6041,8 @@ function logFormDirty() {
   if (logEventType !== 'catch' || logOtherType !== 'sprung') return true;
   if (($('log-notes').value || '').trim()) return true;
   if (($('log-species-free').value || '').trim()) return true;
+  if (logOtherAnimal || logSpeciesCustom) return true;
+  if (($('log-species-custom').value || '').trim()) return true;
   if (($('log-date').value || '') !== todayISO()) return true;
   return false;
 }
@@ -4983,6 +6054,7 @@ function openLogSheet(setId) {
   $('log-tag-number').value = ''; $('log-tag-date').value = ''; /* gw: fresh tag fields per catch */
   logSheetLive = true;
   logEventType = 'catch'; logOtherType = 'sprung';
+  logOtherAnimal = false; logSpeciesCustom = false; $('log-species-custom').value = '';
   renderPendingLogPhotos();
   $('log-setline').innerHTML = '<strong>' + esc(s.name) + '</strong>' +
     (s.setType ? ' · ' + esc(setTypeLabel(s)) : '') +
@@ -5221,28 +6293,131 @@ function openPendingSetPhotoViewer(idx) {
     });
   };
 }
+/* The trapper's remembered Other-animal names ('catchspecies' bucket,
+   Q12-scoped to this field). Read-only before data loads. */
+function catchCustomSpecies() {
+  if (!Store.data) return [];
+  return savedEntries('catchspecies').slice();
+}
+function customSpeciesRecord(name) {
+  return { common_name: name, scientific_name: '', keywords: '', custom: true,
+    season_status: 'exempt', seasons: [], notes: '' };
+}
+/* The Other animal name box stands only while that card is picked. */
+function updateLogCustomRow() {
+  var row = $('log-species-custom-row');
+  if (row) row.hidden = !logOtherAnimal;
+}
+/* i18n port (2026-12-01, merged into the store build 2026-12-04): the
+   Canada build's localization overlay shims. In the US app, season data
+   prose and species names stay ENGLISH in every language (Tanner's
+   boundary), so the overlay is the identity: these return the record
+   itself. They exist so render paths shared with the Canada build keep
+   one shape. (findLocSpecies is defined with the species detail code
+   below, as in the store build's existing layout.) */
+function locStateData() { return stateData(); }
+function locSpecies(sp) { return sp; }
+function spName(sp) { return sp ? (sp.domestic ? t('species.domestic') : sp.common_name) : ''; }
+function locStateSpecies() { return stateSpecies(); }
+function dispSpeciesName(name) { var sp = findLocSpecies(name); return sp ? spName(sp) : name; }
+/* it (2026-12-04, sweep D2/D7): the Catch/log picker must not offer rows
+ * that are not catchable animals. Two shapes, both identified from the
+ * data itself: (1) a closed area/unit TWIN of a base entry — its name is
+ * the base name plus a parenthetical, it is closed, and it carries no
+ * season rows (AK/MT/ID/NV closure variants); (2) a placeholder/umbrella
+ * row that is a state's ONLY entry (HI's notice, CA's catch-all). Both
+ * stay in Seasons, where they belong; neither may be logged as a catch.
+ * Real closed species (jaguar, lynx, kit fox…) have no base twin and are
+ * not sole entries, so they stay loggable — the app warns, it does not
+ * forbid. findSpecies() still resolves the excluded names, so catches
+ * logged under them before this fix keep their History/Scorecard rows. */
+function catchPickerSpecies() {
+  var d = stateData();
+  if (!d) return [];
+  var spp = d.species || [];
+  var names = {};
+  spp.forEach(function (s) { names[s.common_name] = true; });
+  var base = spp.filter(function (sp) {
+    if (sp.season_status !== 'closed' || (sp.seasons && sp.seasons.length)) return true;
+    var m = /^(.*?)\s*\([^)]*\)\s*$/.exec(sp.common_name || '');
+    if (m && names[m[1]]) return false;   /* area/unit twin of a base entry */
+    if (spp.length === 1) return false;   /* a state's sole entry is a notice, not an animal */
+    return true;
+  });
+  return base.concat([DOMESTIC_ANIMAL]);
+}
 function renderSpeciesList(filter) {
   var d = stateData();
   var box = $('log-species-list');
   if (!d) { box.innerHTML = '<p class="dim">' + esc(t('seasons.nodata')) + '</p>'; return; }
-  var q = (filter || '').toLowerCase();
-  var list = sortSpeciesAlpha(catchPickerSpecies().filter(function (sp) {
-    return !q || sp.common_name.toLowerCase().indexOf(q) !== -1 ||
-      spName(sp).toLowerCase().indexOf(q) !== -1 ||
-      (sp.scientific_name || '').toLowerCase().indexOf(q) !== -1 ||
-      (sp.keywords || '').toLowerCase().indexOf(q) !== -1;
-  }));
-  if (!list.length) { box.innerHTML = '<p class="dim">' + esc(t('seasons.nomatch')) + '</p>'; return; }
-  box.innerHTML = list.map(function (sp) {
+  var q = (filter || '').trim().toLowerCase();
+  function matches(name, sci, kw) {
+    return !q || name.toLowerCase().indexOf(q) !== -1 ||
+      (sci || '').toLowerCase().indexOf(q) !== -1 ||
+      (kw || '').toLowerCase().indexOf(q) !== -1;
+  }
+  var catalogNames = {};
+  stateSpecies().forEach(function (sp) { catalogNames[sp.common_name.toLowerCase()] = 1; });
+  var main = catchPickerSpecies().filter(function (sp) {
+    return !sp.domestic && matches(sp.common_name, sp.scientific_name, sp.keywords);
+  });
+  var customs = catchCustomSpecies().filter(function (nm) {
+    return !catalogNames[nm.toLowerCase()] && matches(nm, '', '');
+  }).map(customSpeciesRecord);
+  /* The pending pick (typed via Other animal or the search Add row, not yet
+     saved) still renders as its own selected card. */
+  if (logSpeciesCustom && logSpecies && !catalogNames[logSpecies.toLowerCase()] &&
+      !customs.some(function (c) { return c.common_name.toLowerCase() === logSpecies.toLowerCase(); }) &&
+      matches(logSpecies, '', '')) {
+    customs.push(customSpeciesRecord(logSpecies));
+  }
+  function rowHtml(sp) {
     var info = speciesSeasonInfo(sp);
     /* domestic rows get the circular ? help icon in the species-icon slot (left) */
     var iconHtml = sp.domestic ? '<span class="sp-icon sp-help" data-help="1">?</span>' : speciesIcon(sp.common_name);
-    return '<button type="button" class="species-row' + (logSpecies === sp.common_name ? ' selected' : '') +
-      '" data-sp="' + esc(sp.common_name) + '">' + iconHtml +
+    var selected = (logSpecies === sp.common_name) && (!!sp.custom === !!logSpeciesCustom);
+    var forgetHtml = sp.custom ? '<span class="sp-forget" data-forget="' + esc(sp.common_name) + '" title="Remove from your list">×</span>' : '';
+    return '<button type="button" class="species-row' + (selected ? ' selected' : '') +
+      '" data-sp="' + esc(sp.common_name) + '"' + (sp.custom ? ' data-custom="1"' : '') + '>' + iconHtml +
       '<span class="sp-name">' + esc(spName(sp)) +
       (sp.scientific_name ? '<span class="sci">' + esc(sp.scientific_name) + '</span>' : '') + '</span>' +
-      '<span class="badge ' + info.badgeClass + '">' + info.badge + '</span>' + '</button>';
-  }).join('');
+      '<span class="badge ' + info.badgeClass + '">' + info.badge + '</span>' + forgetHtml + '</button>';
+  }
+  var html = sortSpeciesAlpha(main.concat(customs)).map(rowHtml).join('');
+  if (matches(DOMESTIC_ANIMAL.common_name, DOMESTIC_ANIMAL.scientific_name, DOMESTIC_ANIMAL.keywords)) {
+    html += rowHtml(DOMESTIC_ANIMAL);
+  }
+  if (q) {
+    var exactHit = stateSpecies().some(function (sp) { return sp.common_name.toLowerCase() === q; }) ||
+      catchCustomSpecies().some(function (nm) { return nm.toLowerCase() === q; });
+    if (!exactHit) {
+      html += '<button type="button" class="species-row addrow" data-add="1">' +
+        '<span class="sp-name">Add “' + esc((filter || '').trim()) + '”</span>' +
+        '<span class="badge yearround">' + esc(t('badge.notregulated')) + '</span></button>';
+    }
+  }
+  if (!q || 'other animal'.indexOf(q) !== -1) {
+    html += '<button type="button" class="species-row' + (logOtherAnimal ? ' selected' : '') + '" data-other="1">' +
+      '<span class="sp-icon sp-help" aria-hidden="true">+</span>' +
+      '<span class="sp-name">Other animal<span class="sci">Not on the list — name it below</span></span>' +
+      '<span class="badge yearround">' + esc(t('badge.notregulated')) + '</span></button>';
+  }
+  if (!html) html = '<p class="dim">' + esc(t('seasons.nomatch')) + '</p>';
+  box.innerHTML = html;
+  var forgets = box.querySelectorAll('.sp-forget');
+  for (var f = 0; f < forgets.length; f++) {
+    forgets[f].onclick = function (e) {
+      e.stopPropagation();
+      var nm = this.getAttribute('data-forget');
+      forgetEntry('catchspecies', nm);
+      if (logSpeciesCustom && logSpecies && logSpecies.toLowerCase() === nm.toLowerCase()) {
+        logSpecies = null; logSpeciesCustom = false;
+      }
+      renderSpeciesList($('log-species-search').value);
+      renderLogWarnings();
+      updateLogTagSection();
+    };
+  }
   var btns = box.querySelectorAll('.species-row');
   for (var i = 0; i < btns.length; i++) {
     btns[i].onclick = function (e) {
@@ -5252,13 +6427,36 @@ function renderSpeciesList(filter) {
         showSpeciesDetail(this.getAttribute('data-sp'));
         return;
       }
+      if (this.hasAttribute('data-add')) {
+        /* The search Add row: the typed name lands in the Other animal box,
+           ready to adjust; the catch save is what remembers it. */
+        logOtherAnimal = true; logSpecies = null; logSpeciesCustom = false;
+        $('log-species-custom').value = (filter || '').trim();
+        $('log-species-search').value = '';
+        renderSpeciesList('');
+        renderLogWarnings();
+        updateLogTagSection();
+        $('log-species-custom').focus();
+        return;
+      }
+      if (this.hasAttribute('data-other')) {
+        logOtherAnimal = true; logSpecies = null; logSpeciesCustom = false;
+        renderSpeciesList($('log-species-search').value);
+        renderLogWarnings();
+        updateLogTagSection();
+        $('log-species-custom').focus();
+        return;
+      }
       logSpecies = this.getAttribute('data-sp');
       hideLogFormError(); /* iu (2026-12-06): a pick answers 'Pick a species first.' — clear the stale error */
+      logSpeciesCustom = this.hasAttribute('data-custom');
+      logOtherAnimal = false;
       renderSpeciesList($('log-species-search').value);
       renderLogWarnings();
       updateLogTagSection(); /* gw: the Tag section follows the picked species */
     };
   }
+  updateLogCustomRow();
 }
 
 /* County/city-level variation: species.county_notes, or any season zone with
@@ -5335,7 +6533,9 @@ function saveLog() {
   if (Memo.recording || Memo._saving) { showLogFormError('Finish the voice memo first, then save.'); return; }
   var isOther = (logEventType === 'other');
   var isEmpty = isOther && logOtherType === 'empty'; /* Q68: pure check-in */
-  var species = isEmpty ? '' : (isOther ? $('log-species-free').value.trim() : logSpecies);
+  var species = isEmpty ? '' : (isOther ? $('log-species-free').value.trim()
+    : (logOtherAnimal ? ($('log-species-custom').value || '').trim() : logSpecies));
+  if (!isOther && logOtherAnimal && !species) { showLogFormError('Name the animal you caught — type it in the box under Other animal.'); return; }
   if (!isOther && !species) { showLogFormError('Pick a species first.'); return; }
   if (logDispositionRequired() && !logDisposition) {
     var limited = (logEventType === 'other') && (logOtherType === 'animal-part' || logOtherType === 'fur');
@@ -5378,6 +6578,9 @@ function saveLog() {
   touchSet(getSet(logSetId)); /* Q68: a logged catch, event, or empty check restarts the clock */
   /* #6 (2026-10-01): Tanner — catch-log notes are written fresh, never saved for reuse. */
   if (isOther && species) rememberEntry('otherspecies', species); /* Q12 */
+  /* The Other animal door: the typed name is remembered at the save — the
+     confirm — so it stands as a card in the Catch list next time. */
+  if (!isOther && (logOtherAnimal || logSpeciesCustom) && species) rememberEntry('catchspecies', species);
   Store.save();
   pendingLogPhotos.forEach(function (ph) {
     IDB.put('photos', {
@@ -5408,7 +6611,7 @@ function saveLog() {
      nothing covers the buttons. Other events open no sheet, so they keep
      the toast as their only confirmation. */
   if (isOther) {
-    toast('Logged ' + (otherLabel(logOtherType)) + (species ? ' — ' + species : '') + (logDisposition && logDisposition !== 'none' ? ' (' + dispLabel(logDisposition) + ')' : '') + (s ? ' at ' + s.name : '') + '.');
+    toast('Logged ' + (OTHER_LABELS[logOtherType] || 'Other event') + (species ? ' — ' + species : '') + (logDisposition && logDisposition !== 'none' ? ' (' + dispLabel(logDisposition) + ')' : '') + (s ? ' at ' + s.name : '') + '.');
   }
   /* Q226 (2026-10-31): Tanner — after a real catch (not an Other event),
      offer the "Update this set?" prompt: the trapper just remade the set
@@ -5531,9 +6734,7 @@ function quickEmptyCheck() {
 /* --- transcribe-first speech recognition --- */
 /* 2026-11-24 (Tanner): the Voice object and its isIOSPWA helper are
    retired — in-app dictation is gone; the keyboard's mic key is the
-   dictation path, and Record memo (MediaRecorder) never used them.
-   (Ported from the US store build 2026-12-09 — the removal was
-   executed there only.) */
+   dictation path, and Record memo (MediaRecorder) never used them. */
 
 /* --- scorecard helpers (build ah) --- */
 function trapNights(s) {
@@ -5779,6 +6980,7 @@ function openPhotoViewer(p, onDelete, ro) {
         if (photoURLs[p.id]) { URL.revokeObjectURL(photoURLs[p.id]); delete photoURLs[p.id]; }
         delete photoById[p.id];
         closeModal();
+        settleSetFormAfterDetour();
         if (onDelete) onDelete();
         toast('Photo deleted.');
       });
@@ -5819,11 +7021,17 @@ var Memo = {
   /* Log-a-catch attach: pass onSaved to learn the memo's id when it lands,
      so the caller can link it to the catch being logged. boxId/editable
      (Q71) say which memo list refreshes when the save lands. */
-  toggle: function (setId, btn, onSaved, boxId, editable) {
+  /* ownerKey (2026-11-25): the memo's owner field on its IDB record —
+     'setId' for sets and catches (the default, unchanged), 'markerId'
+     for sign markers, whose form now carries the same memo treatment.
+     The recording mechanism is one and the same; only the owner key
+     on the record differs. */
+  toggle: function (setId, btn, onSaved, boxId, editable, ownerKey) {
     var self = this;
     if (this.recording) { this.stop(btn); return; }
     self._boxId = boxId || 'sd-memos';
     self._editable = editable !== false;
+    self._ownerKey = ownerKey || 'setId';
     if (!this.supported()) { toast('Voice memos are not supported in this browser.'); return; }
     navigator.mediaDevices.getUserMedia({ audio: true }).then(function (stream) {
       self.chunks = [];
@@ -5841,17 +7049,22 @@ var Memo = {
         if (!blob.size) { self._saving = false; toast('Empty recording — nothing saved.'); return; }
         var memoId = uid('m');
         var memoTranscript = (self._transcript || '').trim();
-        IDB.put('memos', {
-          id: memoId, setId: self.targetSetId, mime: blob.type,
+        var memoRec = {
+          id: memoId, mime: blob.type,
           blob: blob, createdAt: Date.now(),
           transcript: memoTranscript
-        }).then(function () {
+        };
+        memoRec[self._ownerKey] = self.targetSetId;
+        IDB.put('memos', memoRec).then(function () {
           self._saving = false;
-          if (!forCatch) appendTranscriptToSetNotes(self.targetSetId, memoTranscript);
-          renderMemos(self.targetSetId, self._boxId, self._editable);
+          /* The transcript-to-notes append is a set behavior; marker
+             memos (ownerKey 'markerId') never transcribe into notes —
+             transcripts stay retired app-wide regardless. */
+          if (!forCatch && self._ownerKey === 'setId') appendTranscriptToSetNotes(self.targetSetId, memoTranscript);
+          renderMemos(self.targetSetId, self._boxId, self._editable, self._ownerKey);
           toast(forCatch
             ? 'Voice memo saved — it will attach to this catch.'
-            : (memoTranscript ? 'Voice memo saved — transcript added to notes.' : 'Voice memo saved.'));
+            : (memoTranscript && self._ownerKey === 'setId' ? 'Voice memo saved — transcript added to notes.' : 'Voice memo saved.'));
           if (onSaved) { try { onSaved(memoId); } catch (e) { /* noop */ } }
         }).catch(function () { self._saving = false; toast('Could not save the memo.'); });
       };
@@ -5861,8 +7074,7 @@ var Memo = {
       btn.innerHTML = '<span class="rec-indicator"></span>' + esc(t('memo.stop'));
       /* 2026-11-24 (Tanner): speech recognition retired app-wide with the
          Voice → notes buttons — memos are audio only; the transcript state
-         stays empty so the save flow's no-transcript path runs. (Ported
-         from the US store build 2026-12-09.) */
+         stays empty so the save flow's no-transcript path runs. */
       self._transcript = '';
       self._recog = null;
     }).catch(function () {
@@ -5872,7 +7084,7 @@ var Memo = {
   stop: function (btn) {
     var self = this;
     this.recording = false;
-    if (btn) btn.innerHTML = memoIdleHtml();
+    if (btn) btn.innerHTML = MEMO_IDLE_HTML;
     /* let the transcription deliver its final words before the recorder stops */
     var done = false;
     function fin() {
@@ -5893,9 +7105,18 @@ var Memo = {
 var memoURLs = {};
 /* Q71: boxId/editable let the summary sheet render playback-only while the
    Edit Set form gets recording parity. */
-function renderMemos(setId, boxId, editable) {
+function fmtDur(sec) {
+  if (sec == null || !isFinite(sec)) return '—';
+  sec = Math.max(0, Math.round(sec));
+  return Math.floor(sec / 60) + ':' + ('0' + (sec % 60)).slice(-2);
+}
+function renderMemos(setId, boxId, editable, ownerKey) {
   var box = $(boxId || 'sd-memos');
   if (!box) return;
+  /* ownerKey (2026-11-25): which IDB field names the owner — 'setId'
+     (default) or 'markerId' for sign markers; the card rendering is
+     the family's one treatment either way. */
+  var oKey = ownerKey || 'setId';
   /* memo id -> the catch it was recorded for, so linked memos say which
      catch they're on */
   var memoLog = {};
@@ -5903,7 +7124,7 @@ function renderMemos(setId, boxId, editable) {
     logMemoIds(l).forEach(function (mid) { memoLog[mid] = l; });
   });
   IDB.all('memos').then(function (all) {
-    var memos = all.filter(function (m) { return m.setId === setId; })
+    var memos = all.filter(function (m) { return m[oKey] === setId; })
       .sort(function (a, b) { return a.createdAt - b.createdAt; });
     /* Q179 (2026-10-08): Tanner — no "No memos yet." placeholder. Empty is
        implied; the list simply appears below the Record button when memos
@@ -5965,6 +7186,24 @@ function renderMemos(setId, boxId, editable) {
   });
 }
 
+/* (2026-11-25): delete every memo recorded under a provisional form
+   owner (a New Set's pendingSetMemoId) — the form closed without
+   saving, so the owner will never exist and the recordings must not
+   persist anywhere. The catch-log's deletePendingLogMemos is the
+   same discipline for its own staging. */
+function dropMemosForOwner(ownerId, ownerKey) {
+  if (!ownerId) return;
+  var key = ownerKey || 'setId';
+  IDB.all('memos').then(function (all) {
+    all.forEach(function (m) {
+      if (m[key] === ownerId) {
+        if (memoURLs[m.id]) { URL.revokeObjectURL(memoURLs[m.id]); delete memoURLs[m.id]; }
+        IDB.del('memos', m.id);
+      }
+    });
+  }).catch(function () { /* noop */ });
+}
+
 /* Voice memos attached to a catch (log.memoIds). The mic-icon flag on a catch row
    notes that a memo was left; tapping it plays the recording right there.
    Audio elements are built lazily — one IDB fetch per memo, URLs cached. */
@@ -6019,7 +7258,7 @@ var histUI = { q: '', disp: 'all', view: 'date', season: 'this', collapsed: {}, 
 /* Q6: the old History report filters (date range + dimension chips) moved to
    Settings. This independent state drives the catches CSV export only —
    it shares the same criteria but never affects the History tab. */
-var exportUI = { from: '', to: '', fSetType: [], fTrapType: [], fLure: [], fBait: [], fUrine: [], fOther: [], fStatus: [] };
+var exportUI = { from: '', to: '', fSetType: [], fTrapType: [], fSpecies: [], fLure: [], fBait: [], fUrine: [], fVisual: [], fAudio: [], fOther: [], fStatus: [] };
 /* Q174 (2026-10-08): multi-select checklist sheets — which dimension's sheet
    is open (null when closed). */
 var msOpenKey = null;
@@ -6126,11 +7365,41 @@ function renderPinSchemeList() {
    by name when any sign family is on — and each sheet line carries its
    pin-color dot as the key. The model persists in Store.data.mapShow;
    mapStatusFilter mirrors the set statuses for the existing readers, and
-   Markers reads the same model. */
+   Markers reads the same model.
+   Per-line Show (2026-11-24, Tanner's ruling): the filter belongs to the
+   LINE, not the app — narrow the map on one line and the next line opens
+   with its own view. Models live in Store.data.mapShowByLine[lineId] and
+   showModel() always resolves the ACTIVE line's model, so every existing
+   reader/writer (Show sheet, bulk helpers, the pill) works unchanged. A
+   line with no entry yet seeds from the legacy global Store.data.mapShow
+   (his view at upgrade carries onto the line he's standing on), else the
+   all-on defaults. The legacy key stays as a live MIRROR of the active
+   line's model (the same object) because markers.js keeps its own reader
+   of Store.data.mapShow and must see the active line's families. The seed
+   is snapshotted from the legacy key the first time a data object is
+   seen — before any mirroring — so a line seeded later still starts from
+   the original global, not from a sibling line's narrowed view. */
+var showSeedFor = null, showSeed = null;
 function showModel() {
   var d = Store.data || {};
-  if (!d.mapShow) d.mapShow = {};
-  var m = d.mapShow;
+  if (showSeedFor !== d) {
+    showSeedFor = d;
+    showSeed = (d.mapShow && typeof d.mapShow === 'object') ? JSON.parse(JSON.stringify(d.mapShow)) : null;
+  }
+  if (!d.mapShowByLine || typeof d.mapShowByLine !== 'object') d.mapShowByLine = {};
+  var lid = null;
+  try { lid = activeLineId(); } catch (e) { lid = null; }
+  var m;
+  if (lid) {
+    m = d.mapShowByLine[lid];
+    if (!m || typeof m !== 'object') {
+      m = showSeed ? JSON.parse(JSON.stringify(showSeed)) : {};
+      d.mapShowByLine[lid] = m;
+    }
+  } else {
+    m = (d.mapShow && typeof d.mapShow === 'object') ? d.mapShow : {};
+  }
+  d.mapShow = m; /* mirror: legacy readers (markers.js) see the active line's model */
   STATUS_VALUES.forEach(function (k) { if (m[k] === undefined) m[k] = true; });
   if (!m.fam) m.fam = {};
   ['homes', 'ground', 'tree', 'feeding', 'scent', 'forage'].forEach(function (k) { if (m.fam[k] === undefined) m.fam[k] = true; });
@@ -6926,14 +8195,29 @@ function openBulkEdit() {
       '<input type="text" id="be-' + f.field + '" autocomplete="off" placeholder="' + esc(t('bulk.nochange')) + '">' +
       '<div class="suggest" id="be-' + f.field + '-suggest"></div></label>';
   }).join('');
-  showModal('<h3>' + esc(t('bulk.editall', { n: sets.length })) + '</h3>' +
+  /* Item 21 (2026-11-25): docked — 861px of rows in a 705px card
+     buried Review changes below the fold on open. The sheet-dress
+     stays (added below, as before); .form-dock's padding wins by
+     standing later in styles.css. */
+  showDockedModal('<div class="modal-scroll">' +
+    '<h3>' + esc(t('bulk.editall', { n: sets.length })) + '</h3>' +
     '<p>' + esc(t('bulk.intro')) + '</p>' + rows +
-    '<div class="btn-row" style="margin-top:14px"><button class="btn-secondary" id="m-cancel" type="button">' + esc(t('common.cancel')) + '</button>' +
-    '<button class="btn-primary" id="m-ok" type="button">' + esc(t('bulk.review')) + '</button></div>');
+    '</div>' +
+    '<div class="modal-actions">' +
+    '<div class="btn-row"><button class="btn-secondary" id="m-cancel" type="button">' + esc(t('common.cancel')) + '</button>' +
+    '<button class="btn-primary" id="m-ok" type="button">' + esc(t('bulk.review')) + '</button></div></div>');
   $('modal').classList.add('sheet-dress'); /* gx: standard sheet dress for the bulk family */
   fields.forEach(function (f) {
     comboAttach('be-' + f.field, 'be-' + f.field + '-suggest',
-      function () { return f.options; }, { noneLabel: t('bulk.nochange') });
+      function () { return f.options; },
+      /* (2026-11-25, uniform law): the bulk combos borrow the set
+         form's bags, so a custom confirmed here joins the same list
+         it would join from the form — one bag per list, everywhere.
+         (The Apply path below still remembers the applied values,
+         as before; the two memories dedupe to one entry.) */
+      f.field === 'setType' ? { noneLabel: t('bulk.nochange'), customKey: 'sf-settype' }
+      : f.field === 'trapType' ? { noneLabel: t('bulk.nochange'), customKey: 'sf-type' }
+      : { noneLabel: t('bulk.nochange'), customKey: f.field, customStore: 'entries' });
   });
   $('m-cancel').onclick = function () { closeModal(); };
   $('m-ok').onclick = function () {
@@ -7243,6 +8527,17 @@ var DIM_DEFS = [
   { key: 'fStatus', field: '__status', label: 'Trap Status', lk: 'sc.trapstatus' }
 ];
 function dimLabelText(def) { return def.lk ? t(def.lk) : def.label; }
+/* The Species column of the catches report (buildCatchesReport): an
+   Other-event log with no species entered prints its subtype label.
+   The Species filter reads through this same helper, so what a man
+   filters is exactly what the printed column shows.
+   (Beta-parity port repair, 2026-12-13: the store working tree calls
+   catchSpeciesLabel in buildCatchesReport but its definition was
+   dropped from that tree's working copy; restored verbatim from the
+   store tree's own git HEAD, where Item 19 factored it.) */
+function catchSpeciesLabel(l) {
+  return (l.otherType && !l.species) ? (OTHER_LABELS[l.otherType] || 'Other event') : (l.species || '');
+}
 function dimValue(l, def) {
   return def.field === '__status' ? logStatus(l) : (l[def.field] || '');
 }
@@ -7318,7 +8613,7 @@ function countExportFilters() {
   var f = exportUI, n = 0;
   if (f.from) n++;
   if (f.to) n++;
-  n += f.fSetType.length + f.fTrapType.length + f.fLure.length + f.fBait.length + f.fUrine.length + f.fOther.length + f.fStatus.length;
+  n += f.fSetType.length + f.fTrapType.length + f.fSpecies.length + f.fLure.length + f.fBait.length + f.fUrine.length + f.fVisual.length + f.fAudio.length + f.fOther.length + f.fStatus.length;
   return n;
 }
 function exportFiltersActive() { return countExportFilters() > 0; }
@@ -7351,7 +8646,7 @@ function renderExportDimChips() {
   host.innerHTML = DIM_DEFS.map(function (def) {
     var vals = dimValues(def);
     if (!vals.length) return '';
-    return '<label class="field" for="ms-' + esc(def.key) + '">' + esc(dimLabelText(def)) + '</label>' +
+    return '<label class="field" for="ms-' + esc(def.key) + '">' + esc(def.label) + '</label>' +
       '<button type="button" class="ms-select" id="ms-' + esc(def.key) + '" data-msbtn="' + esc(def.key) + '">' +
       '<span class="ms-value">' + esc(msSummary(def)) + '</span>' +
       '<span class="ms-chev">⌄</span></button>';
@@ -7365,7 +8660,7 @@ function renderMsList() {
   var def = msDef(msOpenKey);
   var list = $('sheet-ms-list');
   if (!def || !list) return;
-  $('sheet-ms-title').textContent = dimLabelText(def);
+  $('sheet-ms-title').textContent = def.label;
   var sel = exportUI[def.key];
   list.innerHTML = dimValues(def).map(function (v) {
     var on = sel.indexOf(v) !== -1;
@@ -8207,7 +9502,7 @@ function renderSeasonsDeadlines(d) {
   if (!box) return;
   var code = activeStateCode();
   var h = '';
-  [[2, gapCatLabel(2)], [3, gapCatLabel(3)], [4, gapCatLabel(4)]].forEach(function (g) {
+  [[2, GAP_CAT_LABELS[2]], [3, GAP_CAT_LABELS[3]], [4, GAP_CAT_LABELS[4]]].forEach(function (g) {
     var list = gapEntries(code, g[0]);
     if (!list.length) return;
     h += '<p class="rules-sec">' + esc(g[1]) + '</p><ul class="rules-list">' + list.map(function (e) {
@@ -8318,6 +9613,7 @@ function openTagEditor(logId) {
   $('tag-edit-rule').textContent = tagRuleText(tagEntryForSpecies(l.species));
   $('tag-number').value = l.tagNumber || '';
   $('tag-date').value = l.tagDate || '';
+  var delBtn = $('btn-delete-tag'); if (delBtn) delBtn.hidden = !logHasTagData(l, null);
   renderTagEditPhoto();
   IDB.all('photos').then(function (all) {
     if (tagEditLogId !== logId) return;
@@ -8329,6 +9625,14 @@ function openTagEditor(logId) {
 function renderTagEditPhoto() {
   var box = $('tag-photos');
   if (!box) return;
+  /* the Delete button rides whenever a record exists in any form —
+     stored number/date, the saved photo (once it loads), or a photo
+     just picked in this sitting */
+  var delBtn = $('btn-delete-tag');
+  if (delBtn && tagEditLogId) {
+    var l0 = tagLogById(tagEditLogId);
+    delBtn.hidden = !(logHasTagData(l0, null) || (tagEditPhoto && (tagEditPhoto.blob || (tagEditPhoto.existing && !tagEditPhoto.removed))));
+  }
   box.innerHTML = '';
   var rm = $('btn-tag-photo-remove');
   var has = !!(tagEditPhoto && (tagEditPhoto.blob || (tagEditPhoto.existing && !tagEditPhoto.removed)));
@@ -8375,6 +9679,29 @@ function saveTagRecord() {
   renderHistory();
   renderMyTags();
   toast('Tag record saved.');
+}
+/* 2026-11-24 (Tanner): Delete tag record — the tag editor was the one
+   place in the app with no way to remove what it holds, short of
+   hand-clearing every field. The delete strips the number, the date,
+   and the tag photo off the catch, with the app's standard gone-forever
+   warning worded for the record only: THE CATCH ITSELF STAYS in
+   History and on the Scorecard, exactly as it was. */
+function deleteTagRecord() {
+  var l = tagLogById(tagEditLogId);
+  if (!l) { closeSheets(); return; }
+  confirmModal2('Delete this tag record?',
+    'The tag number, date tagged, and tag photo on this catch will be gone forever. The catch itself stays in your History and Scorecard.',
+    'Delete', function () {
+      l.tagNumber = '';
+      l.tagDate = '';
+      if (tagEditPhoto && tagEditPhoto.existing) deleteTagPhotoRec(tagEditPhoto.existing);
+      tagEditPhoto = null; tagEditLogId = null;
+      Store.save();
+      closeSheets();
+      renderHistory();
+      renderMyTags();
+      toast('Tag record deleted.');
+    });
 }
 
 function findLocSpecies(name) {
@@ -8423,8 +9750,12 @@ function showSpeciesDetail(name) {
   if (sp.domestic) html += '<p class="dim">' + esc(domesticNotes()) + '</p>';
   else if (sp.notes) html += '<p class="dim">' + esc(sp.notes) + '</p>';
   html += '<p class="reminder-tag">' + esc(REMINDER_LINE) + ' ' + esc(d.disclaimer || '') + '</p>';
-  html += '<button class="btn-secondary" id="m-close" type="button" style="width:100%;margin-top:10px">Close</button>';
-  showModal(html);
+  /* Item 21 (2026-11-25): docked — this reader's content runs to
+     1301px in a 707px card and Close is the modal's ONLY exit (Q105:
+     no backdrop dismissal), so the exit joins the .modal-actions
+     footer instead of the foot of the scroll. */
+  showDockedModal('<div class="modal-scroll">' + html + '</div>' +
+    '<div class="modal-actions"><button class="btn-secondary" id="m-close" type="button" style="width:100%">Close</button></div>');
   $('m-close').onclick = closeModal;
 }
 
@@ -8440,7 +9771,7 @@ function isLicenseWalletPhoto(p, lid, firstId) {
      wallet. The wallet's taxonomy now matches the export and gallery
      classifiers, which already test both fields. Display-side only:
      no data is moved or rewritten. */
-  if (!p || p.setId || p.logId || p.landownerId || p.tripId || p.markerId) return false;
+  if (!p || p.setId || p.logId || p.landownerId || p.tripId || p.markerId || p.trapTagId) return false;
   return (p.lineId || firstId) === lid;
 }
 /* Tanner 2026-10-07: trips live on the Paperwork tab, not in a modal.
@@ -8458,12 +9789,31 @@ function isLicenseWalletPhoto(p, lid, firstId) {
    Old GPS notes read "GPS track \u00b7 0:00 \u00b7 passed 29 of 34 active sets" \u2014
    the kind now rides on the collapsed row itself and the elapsed stamp
    was never trustworthy (the timer stalls while the phone sleeps), so
-   both come off here; the stored note itself is not rewritten. */
+   both come off here; the stored note itself is not rewritten.
+   2026-11-25 (Tanner): a cleaned note that is exactly the retired
+   coverage sentence displays as no note at all (noteIsCoverageSentence). */
+/* The prefix cleaning for a GPS trip's stored note: the auto-filed
+   kind word and the long-dead elapsed stamp come off. Shared by the
+   Paperwork display (tripDetail) and the mileage CSV (buildMileageRows). */
+function cleanedGpsNote(tr) {
+  var n = (tr.notes || '').trim();
+  n = n.replace(/^GPS track\s*\u00b7\s*/, '');
+  n = n.replace(/^\d+:\d{2}(:\d{2})?\s*\u00b7\s*/, '');
+  return n;
+}
+/* 2026-11-25 (Tanner): the auto-filed coverage sentence is neither
+   filed on new trips (tracking.js saveToMileage) nor shown/exported
+   for old ones. It counts as auto-coverage ONLY when the cleaned note
+   is the sentence and nothing else — anything a user actually wrote,
+   even a note that merely begins with the sentence, survives whole. */
+function noteIsCoverageSentence(n) {
+  return /^passed \d+ of \d+ active sets$/i.test((n || '').trim());
+}
 function tripDetail(tr) {
   var n = (tr.notes || '').trim();
   if (tr.source === 'gps-track') {
-    n = n.replace(/^GPS track\s*\u00b7\s*/, '');
-    n = n.replace(/^\d+:\d{2}(:\d{2})?\s*\u00b7\s*/, '');
+    n = cleanedGpsNote(tr);
+    if (noteIsCoverageSentence(n)) return '';
     if (n) n = n.charAt(0).toUpperCase() + n.slice(1);
   }
   return n;
@@ -8747,6 +10097,252 @@ function renderPaperworkMileage() {
    tag number, carrying the state's deadline text. No badges, counters,
    or mentions anywhere else in the app. The whole card hides when Tag
    records are off — stored records are untouched. */
+/* ================= My Trap Tag (Paperwork) =================
+   2026-11-25, first build: a stack of free-text rows staged in the
+   section under one Save. Tanner's Build 111 field verdict killed
+   that shape on sight: "There's no separation... I thought you
+   were supposed to make these consistent" / "when you save it
+   doesn't save in an actual tab it just stays in the box and the
+   x clears that box." His ruling: BUILD IT LIKE THE LANDOWNER
+   LIST. So the section is a list of saved tags, each a card in
+   landownerCard's shape — the tag wording as a tappable heading,
+   its photos in a .lic-grid under it (tap to view, x deletes just
+   that photo, with a confirm, straight away). "+ Add a tag" and a
+   card tap open ONE editor: the landowner form's own vehicle
+   (showDockedModal, fields in .modal-scroll, Cancel / Save in the
+   .modal-actions footer, Delete inside the edit screen on an
+   existing tag). The editor stages in memory — new photos pend,
+   existing photos delete straight away behind a confirm, exactly
+   as the landowner form runs — and nothing reaches Store.data or
+   IDB until Save; Cancel (or the modal's dismissal) throws the
+   staging away, the promise Tanner field-proved on the old build.
+   Data unchanged: Store.data.trapTags [{id, text}]; photos are
+   IDB 'photos' records, kind 'traptag', keyed by trapTagId,
+   excluded from the JSON backup exactly like license photos (they
+   ride the media ZIP pack under their own 'Trap Tags' branch);
+   Seasons reads the list through trapTagEntries(). */
+var pendingTagPhotos = []; /* [{blob}] — photos added in the editor, flushed at Save */
+var tagFormId = null;      /* the tag id the open editor is working on (null = closed) */
+
+function trapTagEntries() {
+  var list = (Store.data && Array.isArray(Store.data.trapTags)) ? Store.data.trapTags : [];
+  var out = [];
+  list.forEach(function (e) {
+    if (e && typeof e.text === 'string' && e.text.trim()) out.push({ id: e.id, text: e.text.trim() });
+  });
+  return out;
+}
+
+function renderTrapTagSection() {
+  var list = $('traptag-list');
+  if (!list) return;
+  var tags = (Store.data && Array.isArray(Store.data.trapTags)) ? Store.data.trapTags : [];
+  IDB.all('photos').then(function (photos) {
+    var byTag = {};
+    (photos || []).forEach(function (p) {
+      if (p && p.kind === 'traptag' && p.trapTagId) { (byTag[p.trapTagId] = byTag[p.trapTagId] || []).push(p); }
+    });
+    list.innerHTML = '';
+    if (!tags.length) {
+      list.innerHTML = '<p class="dim" style="margin:8px 0">No trap tag yet. Add what your tags say.</p>';
+      return;
+    }
+    tags.forEach(function (t) { list.appendChild(trapTagCard(t, byTag[t.id] || [])); });
+  });
+}
+
+function trapTagCard(tag, photos) {
+  var card = document.createElement('div');
+  card.className = 'card';
+  var html = '<h3 style="text-align:left;cursor:pointer" data-tt-name title="Tap to edit">' + esc(tag.text || '(photo only)') + '</h3>';
+  if (photos.length) html += '<div class="lic-grid" data-tt-photos></div>';
+  card.innerHTML = html;
+  card.querySelector('[data-tt-name]').onclick = function () { openTrapTagForm(tag.id); };
+  var grid = card.querySelector('[data-tt-photos]');
+  if (grid) {
+    photos.forEach(function (p) {
+      var item = document.createElement('div');
+      item.className = 'lic-item';
+      var img = document.createElement('img');
+      img.src = URL.createObjectURL(p.blob); img.alt = 'Trap tag photo';
+      img.onclick = function () { openTrapTagCardViewer(p); };
+      item.appendChild(img);
+      (function (photo) {
+        var del = document.createElement('button');
+        del.type = 'button'; del.textContent = '\u00d7'; del.setAttribute('aria-label', 'Delete photo');
+        del.onclick = function (e) {
+          e.stopPropagation();
+          confirmModal('Delete this photo?', 'It will be removed from this phone.', 'Delete', function () {
+            IDB.del('photos', photo.id).then(function () { renderTrapTagSection(); });
+          });
+        };
+        item.appendChild(del);
+      })(p);
+      grid.appendChild(item);
+    });
+  }
+  return card;
+}
+
+/* View-only photo viewer for a saved tag photo — the landowner
+   card viewer's shape. Removing a photo happens on the card or in
+   the editor, not here. */
+function openTrapTagCardViewer(p) {
+  var src = URL.createObjectURL(p.blob);
+  showModal('<h3>Trap tag photo</h3>' +
+    '<img src="' + src + '" style="width:100%;border-radius:8px" alt="Trap tag photo">' +
+    '<div class="btn-row" style="margin-top:10px"><button class="btn-secondary" id="m-ph-save" type="button">Save Photo</button>' +
+    '<button class="btn-secondary" id="m-close" type="button">Close</button></div>');
+  $('m-close').onclick = closeModal;
+  $('m-ph-save').onclick = function () { if (p && p.blob) sharePhotoFile(p.blob, 'opossum-foot-photo'); };
+}
+
+/* The editor — the landowner form's vehicle and habits. */
+function openTrapTagForm(id) {
+  var existing = null;
+  (Store.data.trapTags || []).forEach(function (t) { if (t && t.id === id) existing = t; });
+  var isNew = !existing;
+  var tag = isNew ? { id: uid('tag'), text: '' } : { id: existing.id, text: existing.text || '' };
+  tagFormId = tag.id;
+  pendingTagPhotos = [];
+  showDockedModal(
+    '<div class="modal-scroll">' +
+    '<h3>' + (isNew ? 'Add Trap Tag' : 'Edit Trap Tag') + '</h3>' +
+    '<label class="field" for="tt-text">Tag wording</label>' +
+    '<input id="tt-text" type="text" value="' + esc(tag.text) + '" placeholder="Name & address, or state ID number" autocomplete="off">' +
+    '<label class="field">Photo of the tag</label>' +
+    '<button class="btn-secondary" id="tt-photo-btn" type="button">+ Add a photo</button>' +
+    '<div class="lic-grid" id="tt-grid"></div>' +
+    '</div>' +
+    '<div class="modal-actions">' +
+    '<div class="btn-row"><button class="btn-secondary" id="m-cancel" type="button">Cancel</button>' +
+    '<button class="btn-primary" id="tt-save" type="button">Save</button></div>' +
+    (isNew ? '' : '<button class="btn-danger" id="tt-del" type="button" style="margin-top:10px;width:100%">Delete this tag</button>') +
+    '</div>'
+  );
+  $('m-cancel').onclick = function () { tagFormId = null; pendingTagPhotos = []; closeModal(); };
+  $('tt-photo-btn').onclick = function () { var fi = $('traptag-photo-input'); if (fi) fi.click(); };
+  $('tt-save').onclick = function () { saveTrapTagForm(tag.id, isNew); };
+  if (!isNew) $('tt-del').onclick = function () { deleteTrapTag(tag.id); };
+  var input = $('tt-text');
+  if (input) ensureClearInput(input);
+  renderTagFormPhotos(tag.id);
+}
+
+function tagPhotoThumb(blob, onDel) {
+  var item = document.createElement('div');
+  item.className = 'lic-item';
+  var img = document.createElement('img');
+  img.src = URL.createObjectURL(blob); img.alt = 'Trap tag photo';
+  img.onclick = function () {
+    var url = img.src;
+    showModal('<h3 style="margin-top:0">Trap tag photo</h3>' +
+      '<img src="' + url + '" style="width:100%;border-radius:8px" alt="Trap tag photo">' +
+      '<div class="btn-row" style="margin-top:10px">' +
+      '<button class="btn-secondary" id="m-close" type="button">Close</button></div>');
+    $('m-close').onclick = closeModal;
+  };
+  item.appendChild(img);
+  var del = document.createElement('button');
+  del.type = 'button'; del.textContent = '\u00d7'; del.setAttribute('aria-label', 'Delete photo');
+  del.onclick = function (e) {
+    e.stopPropagation();
+    confirmModal2('Delete this photo?', 'It will be gone forever.', 'Delete', onDel);
+  };
+  item.appendChild(del);
+  return item;
+}
+
+function renderTagFormPhotos(tagId) {
+  var grid = $('tt-grid');
+  if (!grid) return;
+  IDB.all('photos').then(function (all) {
+    if (!$('tt-grid')) return;
+    grid.innerHTML = '';
+    (all || []).filter(function (p) { return p && p.kind === 'traptag' && p.trapTagId === tagId; })
+      .forEach(function (p) {
+        grid.appendChild(tagPhotoThumb(p.blob, function () {
+          IDB.del('photos', p.id).then(function () { renderTagFormPhotos(tagId); });
+        }));
+      });
+    pendingTagPhotos.forEach(function (pp) {
+      grid.appendChild(tagPhotoThumb(pp.blob, function () {
+        var ix = pendingTagPhotos.indexOf(pp);
+        if (ix !== -1) pendingTagPhotos.splice(ix, 1);
+        renderTagFormPhotos(tagId);
+      }));
+    });
+  });
+}
+
+function saveTrapTagForm(tagId, isNew) {
+  var input = $('tt-text');
+  var text = input ? input.value.trim() : '';
+  IDB.all('photos').then(function (all) {
+    var existingCount = (all || []).filter(function (p) { return p && p.kind === 'traptag' && p.trapTagId === tagId; }).length;
+    if (!text && !existingCount && !pendingTagPhotos.length) {
+      toast('Type what the tag says, or add a photo of it.');
+      return;
+    }
+    if (!Array.isArray(Store.data.trapTags)) Store.data.trapTags = [];
+    var found = false;
+    Store.data.trapTags = Store.data.trapTags.map(function (t) {
+      if (t && t.id === tagId) { found = true; return { id: tagId, text: text }; }
+      return t;
+    });
+    if (!found) Store.data.trapTags.push({ id: tagId, text: text });
+    Store.save();
+    var ops = pendingTagPhotos.map(function (pp) {
+      return IDB.put('photos', { id: uid('photo'), kind: 'traptag', trapTagId: tagId, lineId: activeLineId(), blob: pp.blob, createdAt: Date.now() });
+    });
+    Promise.all(ops).then(function () {
+      tagFormId = null;
+      pendingTagPhotos = [];
+      closeModal();
+      renderTrapTagSection();
+      toast('Trap tag saved.');
+    });
+  });
+}
+
+function deleteTrapTag(tagId) {
+  confirmModal('Delete this tag?',
+    'The tag and its photos will be removed from this phone. Once deleted, they are gone for good.',
+    'Delete', function () {
+      Store.data.trapTags = (Store.data.trapTags || []).filter(function (t) { return !t || t.id !== tagId; });
+      Store.save();
+      IDB.all('photos').then(function (all) {
+        var ops = (all || []).filter(function (p) { return p && p.kind === 'traptag' && p.trapTagId === tagId; })
+          .map(function (p) { return IDB.del('photos', p.id); });
+        Promise.all(ops).then(function () {
+          tagFormId = null;
+          pendingTagPhotos = [];
+          closeModal();
+          renderTrapTagSection();
+          toast('Trap tag deleted.');
+        });
+      });
+    });
+}
+
+function wireTrapTagSection() {
+  var add = $('btn-traptag-add');
+  if (add) add.onclick = function () { openTrapTagForm(null); };
+  var file = $('traptag-photo-input');
+  if (file) file.onchange = function () {
+    var files = Array.prototype.slice.call(this.files || []);
+    this.value = '';
+    if (tagFormId === null || !files.length) return;
+    var pending = files.length;
+    files.forEach(function (f) {
+      downscalePhoto(f, function (blob) {
+        if (blob) pendingTagPhotos.push({ blob: blob });
+        if (--pending === 0) renderTagFormPhotos(tagFormId);
+      });
+    });
+  };
+}
+
 function renderMyTags() {
   var card = $('setsec-mytags');
   var box = $('mytags-list');
@@ -9097,7 +10693,13 @@ function openLandownerForm(id) {
   if (isNew) lo = { id: newLandownerId(), lineId: activeLineId(), name: '', phones: '', notes: '', boundaryNote: '', createdAt: Date.now() };
   loFormId = lo.id;
   pendingLoPhotos = [];
-  showModal(
+  /* Item 21 (2026-11-25): docked — fields scroll in .modal-scroll,
+     Cancel/Save (and Delete, on edit) live in the .modal-actions
+     footer, always in reach. This form was the field finding: at
+     798/860px of content in a 707px card its bar sat clipped at the
+     card's fold. */
+  showDockedModal(
+    '<div class="modal-scroll">' +
     '<h3>' + esc(isNew ? t('lo.add') : t('lo.edit')) + '</h3>' +
     '<label class="field" for="lo-name">' + esc(t('lo.name')) + ' <span class="req">*</span></label>' +
     '<input id="lo-name" type="text" value="' + esc(lo.name) + '" placeholder="' + esc(t('lo.name.ph')) + '">' +
@@ -9108,16 +10710,19 @@ function openLandownerForm(id) {
     '<label class="field" for="lo-boundary-note">' + esc(t('lo.boundary')) + '</label>' +
     '<textarea id="lo-boundary-note" rows="2" placeholder="' + esc(t('lo.boundary.ph')) + '">' + esc(lo.boundaryNote) + '</textarea>' +
     '<p class="dim" style="margin:8px 0 4px">' + esc(t('lo.orupload')) + '</p>' +
-    '<button class="btn-secondary" id="lo-boundary-btn" type="button"><img class="bi" src="assets/icons/camera.png" alt="">' + esc(t('lo.uploadmap')) + '</button>' +
+    '<button class="btn-secondary" id="lo-boundary-btn" type="button">' + esc(t('lo.uploadmap')) + '</button>' +
     '<div class="lic-grid" id="lo-boundary-grid"></div>' +
     '<label class="field">' + esc(t('lo.slips')) + '</label>' +
-    '<button class="btn-secondary" id="lo-slip-btn" type="button"><img class="bi" src="assets/icons/camera.png" alt="">' + esc(t('lo.addslip')) + '</button>' +
+    '<button class="btn-secondary" id="lo-slip-btn" type="button">' + esc(t('lo.addslip')) + '</button>' +
     '<div class="lic-grid" id="lo-slip-grid"></div>' +
-    '<div class="btn-row" style="margin-top:14px"><button class="btn-secondary" id="m-cancel" type="button">' + esc(t('common.cancel')) + '</button>' +
+    '</div>' +
+    '<div class="modal-actions">' +
+    '<div class="btn-row"><button class="btn-secondary" id="m-cancel" type="button">' + esc(t('common.cancel')) + '</button>' +
     '<button class="btn-primary" id="lo-save" type="button">' + esc(t('lo.save')) + '</button></div>' +
     /* Tanner 2026-10-07 (db): card buttons are gone — deleting a landowner
        happens here in the Edit screen. New landowners have nothing to delete. */
-    (isNew ? '' : '<button class="btn-danger" id="lo-del" type="button" style="margin-top:10px;width:100%">' + esc(t('lo.delete')) + '</button>')
+    (isNew ? '' : '<button class="btn-danger" id="lo-del" type="button" style="margin-top:10px;width:100%">' + esc(t('lo.delete')) + '</button>') +
+    '</div>'
   );
   $('m-cancel').onclick = closeModal;
   /* Tanner 2026-09-30: phone field takes digits only (commas between
@@ -9248,23 +10853,37 @@ function exportCatches() {
      they select, regardless of the History tab's quick filters. */
   var list = exportFilteredLogs();
   if (!list.length) { toast('No catches match the current filters.'); return; }
+  var rep = buildCatchesReport(list);
+  downloadCSV(rep.fname, rep.rows);
+  toast('Catches CSV downloaded (' + list.length + (list.length === total ? '' : ' of ' + total) + ').');
+}
+/* The catches report as {fname, rows} — the single generator behind both
+   the Export catches button and the all-reports ZIP (item 17), so the
+   file inside the ZIP is the very file this button downloads. */
+function buildCatchesReport(list) {
   var ec = exportCoords();
   var rows = [['Date', 'Time', 'Season', 'Set', 'Species', 'Count', 'Disposition', 'Set type', 'Trap type', 'Trap detail', 'Weather', 'Bait', 'Lure', 'Urine', 'Visual', 'Audio', 'Other Attractants', 'County'].concat(ec ? ['Latitude', 'Longitude'] : []).concat(['Notes'])];
   list.forEach(function (l) {
     /* Other events with no species entered show the subtype label in the
        Species column — no format change needed. */
-    var spCol = (l.otherType && !l.species) ? (otherLabel(l.otherType)) : l.species;
+    var spCol = catchSpeciesLabel(l);
     /* Trap detail: snapshot on the log, falling back to the set's current details for older logs. */
     var det = l.trapDetail || (function () { var s2 = l.setId ? getSet(l.setId) : null; return s2 ? trapDetailSummary(s2) : ''; })();
     rows.push([l.date, l.time || '', l.seasonYear || seasonYearOf(l.date), l.setName, spCol, normCount(l),
       dispLabel(l.disposition), l.setType, l.trapType, det, weatherText(l.weather), joinAttr(l.bait), joinAttr(l.lure), joinAttr(l.urine), joinAttr(l.visual), joinAttr(l.audio), joinAttr(l.other), l.county].concat(ec ? [l.lat, l.lng] : []).concat([l.notes]));
   });
   var filt = exportFiltersActive();
-  downloadCSV('opossum-foot-catches-' + lineFileSlug() + '-' + todayISO() + (filt ? '-filtered' : '') + '.csv', rows);
-  toast('Catches CSV downloaded (' + list.length + (list.length === total ? '' : ' of ' + total) + ').');
+  return { fname: 'opossum-foot-catches-' + lineFileSlug() + '-' + todayISO() + (filt ? '-filtered' : '') + '.csv', rows: rows };
 }
 function exportSets() {
   if (!activeSets().length) { toast('No sets to export yet.'); return; }
+  var rep = buildSetsReport();
+  downloadCSV(rep.fname, rep.rows);
+  toast('Sets CSV downloaded.');
+}
+/* The sets report as {fname, rows} — the single generator behind both
+   the Export sets button and the all-reports ZIP (item 17). */
+function buildSetsReport() {
   /* Q47: one set = one trap — the Trap count column is gone. Q26: Other
      Attractants column after Urine; lists join with ' | '. */
   var ec2 = exportCoords();
@@ -9272,8 +10891,46 @@ function exportSets() {
   activeSets().forEach(function (s) {
     rows.push([s.name].concat(ec2 ? [s.lat, s.lng] : []).concat([s.county, s.setType, s.trapType, (s.trapSpring || ''), (s.trapSize || ''), (s.snareDia || ''), (s.snareLock || ''), (s.snareLen || ''), (s.snarePurpose || ''), (s.trapModel || ''), weatherText(s.weather), joinAttr(s.bait), joinAttr(s.lure), joinAttr(s.urine), joinAttr(s.visual), joinAttr(s.audio), joinAttr(s.other), s.status, s.dateSet, s.notes, (s.trapMaker || ''), (s.panSize || ''), (s.jawShape || ''), (s.jawClose || ''), (s.trapMods || []).join(' | '), missingReasonLabel(s.missingReason || ''), (s.missingDetail || '')]));
   });
-  downloadCSV('opossum-foot-sets-' + lineFileSlug() + '-' + todayISO() + '.csv', rows);
-  toast('Sets CSV downloaded.');
+  return { fname: 'opossum-foot-sets-' + lineFileSlug() + '-' + todayISO() + '.csv', rows: rows };
+}
+/* Item 17 (2026-11-25, Tanner): "Add it — one button, one ZIP with all
+   three reports." The ZIP's files come from the very builders the
+   individual buttons use, serialized by the same csvFileText, so each
+   file inside is byte-identical to its single download. The catches
+   report honors the Reports filters; sets and mileage always include
+   everything, exactly as their own buttons do. A report with nothing
+   in it is left out and named in the toast; if all three are empty,
+   no ZIP is built. Delivery rides the beta's web download path, like the media ZIP. */
+function exportAllReports() {
+  var parts = [], missing = [];
+  var logs = activeLogs();
+  var filtered = logs.length ? exportFilteredLogs() : [];
+  if (filtered.length) parts.push({ label: 'catches', rep: buildCatchesReport(filtered) });
+  else missing.push(logs.length ? 'catches (none match the filters)' : 'catches');
+  if (activeSets().length) parts.push({ label: 'sets', rep: buildSetsReport() });
+  else missing.push('sets');
+  var nTrips = 0;
+  (Store.data.lines || []).forEach(function (ln) { nTrips += tripsForLine(ln.id).length; });
+  if (nTrips) parts.push({ label: 'mileage', rep: buildMileageReport() });
+  else missing.push('mileage');
+  if (!parts.length) { toast('No reports to export yet — no catches, sets, or trips.'); return; }
+  var entries = parts.map(function (p) {
+    return { path: p.rep.fname, blob: new Blob([csvFileText(p.rep.rows)], { type: 'text/csv;charset=utf-8' }), when: Date.now() };
+  });
+  toast('Building your reports file…');
+  buildZipBlob(entries).then(function (zip) {
+    var fname = 'opossum-foot-reports-' + todayISO() + '.zip';
+    var names = parts.map(function (p) { return p.label; }).join(', ');
+    var doneMsg = 'Reports ZIP downloaded (' + names + ').' +
+      (missing.length ? ' Not included — nothing to report: ' + missing.join(', ') + '.' : '');
+    var a = document.createElement('a');
+    a.href = URL.createObjectURL(zip);
+    a.download = fname;
+    document.body.appendChild(a);
+    a.click();
+    setTimeout(function () { URL.revokeObjectURL(a.href); a.remove(); }, 3000);
+    toast(doneMsg);
+  }).catch(function () { toast('Reports export hit a snag — your data is untouched. Try again.'); });
 }
 /* Full backup: every set and catch/log on this phone, saved as one JSON
    file in the exact shape the "Import data (JSON)" button reads back.
@@ -9307,13 +10964,15 @@ function exportFullBackup() {
   if (!sets.length && !logs.length) { toast('No data to back up yet.'); return; }
   var data = buildBackupData();
   var blob = new Blob([JSON.stringify(data)], { type: 'application/json;charset=utf-8' });
+  var fname = 'opossum-foot-backup-' + lineFileSlug() + '-' + todayISO() + '.json';
+  var doneMsg = 'Full backup downloaded (' + sets.length + ' sets, ' + logs.length + ' logs). Keep it somewhere safe — import it back with "Import data (JSON)" after a reinstall.';
   var a = document.createElement('a');
   a.href = URL.createObjectURL(blob);
-  a.download = 'opossum-foot-backup-' + lineFileSlug() + '-' + todayISO() + '.json';
+  a.download = fname;
   document.body.appendChild(a);
   a.click();
   setTimeout(function () { URL.revokeObjectURL(a.href); a.remove(); }, 3000);
-  toast('Full backup downloaded (' + sets.length + ' sets, ' + logs.length + ' logs). Keep it somewhere safe — import it back with "Import data (JSON)" after a reinstall.');
+  toast(doneMsg);
 }
 
 /* Q214 (2026-10-23, Tanner): full media export. The JSON backup carries the
@@ -9468,8 +11127,12 @@ function buildMediaEntries(photos, memos) {
     } else if (p.markerId) {
       var mk = null;
       (Store.data.markers || []).forEach(function (x) { if (x.id === p.markerId) mk = x; });
-      add('Forage & Finds', mk ? (mk.name || mk.label || mk.ref || 'Marker') : 'Marker',
+      add('Forage & Finds', mk ? (mk.label || mk.name || mk.ref || 'Marker') : 'Marker',
         mk ? mk.lineId : firstLineId, p, p.blob, '');
+    } else if (p.trapTagId) {
+      var tt = null;
+      trapTagEntries().forEach(function (e) { if (e.id === p.trapTagId) tt = e; });
+      add('Trap Tags', tt ? tt.text : 'Trap tag', firstLineId, p, p.blob, '');
     } else {
       /* No set/log/trip/landowner/marker link: a license-wallet photo.
          hl (Q245): the old 'Linked site: …' index note is gone too — a
@@ -9511,14 +11174,16 @@ function exportMediaZip() {
     built.entries.unshift({ path: 'INDEX.csv', blob: new Blob([csv], { type: 'text/csv' }), when: Date.now() });
     built.entries.unshift({ path: 'INDEX.txt', blob: new Blob([mediaIndexText(rows)], { type: 'text/plain' }), when: Date.now() });
     return buildZipBlob(built.entries).then(function (zip) {
+      var fname = 'opossum-foot-media-' + todayISO() + '.zip';
+      var doneMsg = 'Media file downloaded: ' + rows.length + ' photos & recordings from every line (' +
+        (zip.size / 1048576).toFixed(1) + ' MB). The INDEX file inside says what each one is.';
       var a = document.createElement('a');
       a.href = URL.createObjectURL(zip);
-      a.download = 'opossum-foot-media-' + todayISO() + '.zip';
+      a.download = fname;
       document.body.appendChild(a);
       a.click();
       setTimeout(function () { URL.revokeObjectURL(a.href); a.remove(); }, 3000);
-      toast('Media file downloaded: ' + rows.length + ' photos & recordings from every line (' +
-        (zip.size / 1048576).toFixed(1) + ' MB). The INDEX file inside says what each one is.');
+      toast(doneMsg);
     });
   }).catch(function () { toast('Media export hit a snag — your data is untouched. Try again.'); });
 }
@@ -9660,6 +11325,13 @@ function importDataFile(file) {
       toast('Not an Opossum Foot import file.');
       return;
     }
+    /* 2026-11-23 (Tanner's gate law): a locked app is counted at this
+       door before anything lands. Ownership was already checked
+       silently at launch, so an unlocked app never reaches the count.
+       Wholesale (empty phone): the file's own measure — its sets and
+       its lines. Merge: the sets that would stand on the active line.
+       Within the measure the restore proceeds exactly as before. */
+    function applyBackup() {
     /* hy (Q286): a genuine full backup (it carries its lines) landing
        on a phone with nothing on it restores WHOLESALE — lines, sets,
        logs, trips with their tracks, landowners, and markers come
@@ -9783,6 +11455,8 @@ function importDataFile(file) {
     Store.save();
     refreshMarkers(); renderHistory(); renderTotals();
     toast('Imported ' + nSets + ' sets, ' + nLogs + ' logs' + (nTrips ? ' and ' + nTrips + ' trips' : '') + '.');
+    }
+    applyBackup();
   };
   reader.readAsText(file);
 }
@@ -9830,6 +11504,7 @@ function shareActiveLine() {
   }
   var fname = 'opossum-foot-line-' + lineFileSlug() + '-' + todayISO() + '.json';
   var blob = new Blob([JSON.stringify(data)], { type: 'application/json;charset=utf-8' });
+  var savedMsg = 'Line file saved (' + data.sets.length + ' sets, ' + data.logs.length + ' logs). Send it to your buddy — they open Opossum Foot and tap “Import data (JSON)”.';
   var file = null;
   try { file = new File([blob], fname, { type: 'application/json' }); } catch (e) { file = null; }
   var nav = (typeof navigator !== 'undefined') ? navigator : {};
@@ -9851,7 +11526,7 @@ function shareActiveLine() {
   document.body.appendChild(a);
   a.click();
   setTimeout(function () { URL.revokeObjectURL(a.href); a.remove(); }, 3000);
-  toast('Line file saved (' + data.sets.length + ' sets, ' + data.logs.length + ' logs). Send it to your buddy — they open Opossum Foot and tap “Import data (JSON)”.');
+  toast(savedMsg);
 }
 
 function findImportedTransfer(transferId) {
@@ -9864,13 +11539,42 @@ function findImportedTransfer(transferId) {
   return null;
 }
 
+/* (2026-11-25 late, Build 111 field defect — Tanner): the import
+   ledger remembered every transfer forever, but nothing tied an
+   entry to the line it became. He deleted the "Test (2)" line,
+   then re-imported the same file, and the app refused him with
+   "it is in your lines as "Test (2)"" — naming a line his picker
+   proved was gone. A ledger entry now blocks only while the line
+   it became is still among his lines: new entries carry the
+   line's id; older entries (no id) reconcile by the name they
+   recorded. A deleted line's entry is stale — dropped on sight,
+   and the import proceeds like any fresh one. The refusal message
+   names the line as it stands TODAY, not as it landed. */
+function liveImportedTransfer(transferId) {
+  var e = findImportedTransfer(transferId);
+  if (!e || typeof e !== 'object') return null;
+  var lines = Store.data.lines || [];
+  var live = null;
+  if (e.lineId) {
+    lines.forEach(function (l) { if (l && l.id === e.lineId) live = l; });
+  } else if (e.name) {
+    lines.forEach(function (l) { if (l && l.name === e.name) live = l; });
+  }
+  if (!live) {
+    Store.data.importedTransfers = Store.data.importedTransfers.filter(function (x) { return x !== e; });
+    Store.save();
+    return null;
+  }
+  return { name: live.name };
+}
+
 /* Accept-first: the receiver always sees what is about to land and taps
    "Add line" before anything is written. */
 function importLineTransfer(data) {
   if (!data.line || !Array.isArray(data.sets) || !Array.isArray(data.logs)) {
     toast('That line file looks incomplete.'); return;
   }
-  var prior = findImportedTransfer(data.transferId);
+  var prior = liveImportedTransfer(data.transferId);
   if (prior) {
     toast('You already added this line' + (prior.name ? ' — it is in your lines as “' + prior.name + '”' : '') + '.');
     return;
@@ -9889,6 +11593,10 @@ function importLineTransfer(data) {
 }
 
 function applyLineTransfer(data, srcName) {
+  /* Beta: no Unlock gate (betas are uncapped) — the transfer lands directly. */
+  applyLineTransferNow(data, srcName);
+}
+function applyLineTransferNow(data, srcName) {
   var d = Store.data;
   if (!Array.isArray(d.importedTransfers)) d.importedTransfers = [];
   /* A name the receiver already uses gets a number — two lines with the same
@@ -9940,7 +11648,10 @@ function applyLineTransfer(data, srcName) {
     c.visual = toAttrArray(l.visual); c.audio = toAttrArray(l.audio); c.other = toAttrArray(l.other);
     d.logs.push(c); nLogs++;
   });
-  if (data.transferId) d.importedTransfers.push({ id: data.transferId, name: name, at: Date.now() });
+  if (data.transferId) {
+    d.importedTransfers = d.importedTransfers.filter(function (x) { return !x || (x.id !== data.transferId && x !== data.transferId); });
+    d.importedTransfers.push({ id: data.transferId, name: name, lineId: ln.id, at: Date.now() });
+  }
   Store.save();
   refreshMarkers(); renderHistory(); renderTotals();
   if (typeof renderLines === 'function') renderLines();
@@ -9950,8 +11661,8 @@ function applyLineTransfer(data, srcName) {
 /* ================= fx (2026-11-15): PHOTO GALLERY =================
    Tanner: one place that shows every photo on the line, each labeled with
    what it belongs to. Every photo record already carries its link — setId
-   for set photos, logId for catches, landownerId / tripId / markerId for the
-   rest, and no link at all means the license wallet — the same taxonomy the
+   for set photos, logId for catches, landownerId / tripId / markerId /
+   trapTagId for the rest, and no link at all means the license wallet — the same taxonomy the
    media ZIP export (Q214) uses. View-only: tap opens the standard viewer
    (zoom + Save); deleting still happens on the set or catch itself. */
 function galleryPhotoLabel(p) {
@@ -9981,7 +11692,15 @@ function galleryPhotoLabel(p) {
   if (p.markerId) {
     var mk = null;
     (Store.data.markers || []).forEach(function (x) { if (x.id === p.markerId) mk = x; });
-    return { title: mk ? (mk.name || mk.label || mk.ref || 'Marker') : 'Marker', sub: 'Forage & Finds', lineId: mk ? mk.lineId : p.lineId };
+    /* A named marker leads with its own name, the kind riding the
+       sub-line; an unnamed (legacy) marker keeps the kind as its
+       title, exactly as before (2026-11-25, Tanner). */
+    return { title: mk ? (mk.label || mk.name || mk.ref || 'Marker') : 'Marker', sub: mk && mk.label ? ((mk.name || 'Marker') + ' · Forage & Finds') : 'Forage & Finds', lineId: mk ? mk.lineId : p.lineId };
+  }
+  if (p.trapTagId) {
+    var tg = null;
+    trapTagEntries().forEach(function (e) { if (e.id === p.trapTagId) tg = e; });
+    return { title: tg ? tg.text : 'Trap tag', sub: 'Trap tag', lineId: p.lineId };
   }
   return { title: p.name ? String(p.name).replace(/\.[A-Za-z0-9]+$/, '') : 'License', sub: 'Paperwork', lineId: p.lineId };
 }
@@ -10094,6 +11813,9 @@ function buildPhotoPack(ln) {
     });
   });
 }
+/* Beta file delivery: every export/share runs the web path below
+   (anchor download / navigator.share) — the beta's own delivery pattern.
+   The store tree's native Capacitor helpers do not cross over. */
 function shareJsonFile(blob, fname, title, doneToast) {
   var file = null;
   try { file = new File([blob], fname, { type: 'application/json' }); } catch (e) { file = null; }
@@ -10275,20 +11997,41 @@ function coordsFromMapsUrl(url) {
   return hit;
 }
 function isShortMapsLink(url) {
-  return /(maps\.app\.goo\.gl|goo\.gl)\//i.test(String(url || ''));
+  return /(maps\.app\.goo\.gl|goo\.gl|g\.page)\//i.test(String(url || ''));
 }
 /* Q185: short Maps links hide the location behind a redirect. Follow it
    (needs a connection) and read the coordinates off the final URL.
-   Q230 (2026-11-05): a plain fetch dies here — Google's Maps pages send
-   no Access-Control-Allow-Origin, so the browser rejects the fetch before
-   it ever sees the final URL. mode:'no-cors' returns an opaque response
-   whose .url (the final URL after the redirect) is still readable, and
-   that is all the parser needs. */
+   Q230 (2026-11-05) assumed mode:'no-cors' would still reveal the final
+   URL on an opaque response. In the native WKWebView it does not — the
+   opaque response reports an empty url — so on the phone every short
+   link failed (Build 96 field failure, Tanner 2026-11-25: his own
+   maps.app.goo.gl share link, which resolves to ?q=41.9498016,
+   -94.1935510, got "Could not find a location in that link.").
+   The follow now happens server-side: the tile-proxy Worker carries a
+   /resolve route (tile-proxy/worker.js) that follows the redirect and
+   returns ONLY the final URL as JSON, and the app parses coordinates
+   from that URL with the ordinary parser (so place/pin coordinates
+   keep their precedence over the @ viewport center). Until the
+   Worker's /resolve route is deployed, that leg simply fails and we
+   fall back to the old direct attempt, then to null — the caller's
+   honest "Could not find a location in that link." */
+var MAPS_RESOLVER_URL = 'https://opossumfoot.com/resolve?u=';
 function resolveMapsLink(url) {
   if (typeof fetch !== 'function') return Promise.resolve(null);
-  return fetch(url, { redirect: 'follow', mode: 'no-cors' }).then(function (res) {
-    return coordsFromMapsUrl(res && res.url ? res.url : url);
-  }).catch(function () { return null; });
+  function viaResolver() {
+    return fetch(MAPS_RESOLVER_URL + encodeURIComponent(url), { redirect: 'follow' }).then(function (res) {
+      if (!res || !res.ok) return null;
+      return res.json().catch(function () { return null; });
+    }).then(function (j) {
+      return (j && j.url) ? coordsFromMapsUrl(j.url) : null;
+    }).catch(function () { return null; });
+  }
+  function viaDirect() {
+    return fetch(url, { redirect: 'follow', mode: 'no-cors' }).then(function (res) {
+      return coordsFromMapsUrl(res && res.url ? res.url : url);
+    }).catch(function () { return null; });
+  }
+  return viaResolver().then(function (hit) { return hit || viaDirect(); });
 }
 /* The place name riding in a /place/<name>/ Maps URL, when there is one. */
 function placeNameFromMapsUrl(url) {
@@ -10549,8 +12292,153 @@ function parsePinsFile(name, text) {
   if (/\.geojson$/i.test(lower) || /\.json$/i.test(lower)) return parseGeoJsonPins(text);
   return /^\s*\{/.test(text) ? parseGeoJsonPins(text) : parseKmlPins(text);
 }
+/* The list's name as the trapper sees it in Files: the entry's base
+   name, extension off ("Takeout/Saved/Traps.csv" -> "Traps"). */
+function pinListDisplayName(entryName) {
+  var base = String(entryName || '').split('/').pop() || '';
+  return base.replace(/\.(json|geojson|csv|kml)$/i, '') || base;
+}
+/* Merge the CHOSEN lists into ONE import — the item-8 landing:
+   identical name+coords pairs (the same place saved on two lists)
+   land once; short-link rows take the same online resolve as a
+   standalone Saved CSV; then finishPinParse hands over to
+   runPinImport (gate counting, per-pin duplicate prompts, summary)
+   unchanged. Only the lists handed in contribute pins, lookup jobs,
+   or no-location names. */
+function mergePinLists(lists) {
+  var pins = [], noLoc = [], jobs = [], seen = {};
+  function addPin(pin) {
+    var key = (pin.name || '') + '|' + pin.lat.toFixed(6) + ',' + pin.lng.toFixed(6);
+    if (seen[key]) return;
+    seen[key] = 1;
+    pins.push(pin);
+  }
+  lists.forEach(function (L) {
+    L.pins.forEach(addPin);
+    L.jobs.forEach(function (job) { jobs.push(job); });
+    L.noLoc.forEach(function (x) { noLoc.push(x); });
+  });
+  if (!jobs.length) { finishPinParse(pins, noLoc); return; }
+  toast('Looking up ' + jobs.length + ' pin link' + (jobs.length === 1 ? '' : 's') + '…');
+  Promise.all(jobs.map(function (j) {
+    return resolveMapsLink(j.url).then(function (coords) {
+      if (coords) addPin({ name: j.name, lat: coords.lat, lng: coords.lng });
+      else noLoc.push(j.name || 'Unnamed place');
+    });
+  })).then(function () { finishPinParse(pins, noLoc); });
+}
+/* 2026-11-25 (item 11, Tanner's widget tap): "Add the list picker —
+   ask me which lists to bring in." His Takeout Saved folder holds
+   five lists (Favorite jobs, GCHS Historical Markers, Images, Traps,
+   Water Trails Way Finding); he wants only the chosen ones planted.
+   Shown only when an archive holds MORE THAN ONE pin-bearing list.
+   When this opens, nothing has landed and no short link has been
+   looked up; rows start unticked, and the confirm stays disabled
+   until at least one row is ticked. Cancel imports nothing. The
+   sheet is the pins family's own modal wearing the Show sheet's
+   checklist rows (.show-row), the house checklist dress. */
+function pickPinLists(lists) {
+  var rows = lists.map(function (L, i) {
+    var n = L.pins.length + L.jobs.length;
+    return '<label class="show-row"><span class="show-name">' + esc(L.name) +
+      ' <span class="show-count">' + n + (n === 1 ? ' pin' : ' pins') + '</span></span>' +
+      '<input type="checkbox" data-pinlist="' + i + '"></label>';
+  }).join('');
+  showModal(
+    '<h3>Which lists should come in?</h3>' +
+    '<p>This file holds more than one list. Tick the ones you want — only those are planted.</p>' +
+    '<div id="m-pinlists">' + rows + '</div>' +
+    '<div class="btn-row"><button class="btn-secondary" id="m-pinlists-cancel" type="button">Cancel</button>' +
+    '<button class="btn-primary" id="m-pinlists-go" type="button" disabled>Import the ticked lists</button></div>'
+  );
+  var go = $('m-pinlists-go');
+  function syncGo() {
+    var any = false;
+    $('m-pinlists').querySelectorAll('input[data-pinlist]').forEach(function (c) { if (c.checked) any = true; });
+    go.disabled = !any;
+  }
+  $('m-pinlists').querySelectorAll('input[data-pinlist]').forEach(function (cb) {
+    cb.addEventListener('change', syncGo);
+  });
+  $('m-pinlists-cancel').onclick = function () { closeModal(); };
+  go.onclick = function () {
+    var chosen = [];
+    $('m-pinlists').querySelectorAll('input[data-pinlist]').forEach(function (c) {
+      if (c.checked) chosen.push(lists[+c.getAttribute('data-pinlist')]);
+    });
+    closeModal();
+    if (chosen.length) mergePinLists(chosen);
+  };
+}
+/* 2026-11-25 (item 8): a Google Takeout download arrives as ONE .zip
+   holding every saved list — GeoJSON places files, Saved-list CSVs,
+   KML — nested under Takeout/Saved/ and kin. Walk the archive with
+   the house zip reader; identical name+coords pairs (the same place
+   saved on two lists) land once. One unreadable list never sinks the
+   rest.
+   2026-11-25 (item 11): each pin-bearing file is first parsed into
+   its OWN list and nothing is merged yet — a single-list archive
+   imports straight through, but an archive holding more than one
+   list stops at pickPinLists and only the ticked lists proceed. */
+function importTakeoutZip(buf) {
+  return readZipEntries(buf).then(function (entries) {
+    if (!entries) { toast('Could not read that pin file.'); return; }
+    var names = Object.keys(entries).filter(function (n) {
+      return /\.(json|geojson|csv|kml)$/i.test(n);
+    });
+    if (!names.length) { toast('No pins found in that archive.'); return; }
+    var lists = [];
+    var chain = Promise.resolve();
+    names.forEach(function (n) {
+      chain = chain.then(function () {
+        return entries[n].text().then(function (text) {
+          var L = { name: pinListDisplayName(n), pins: [], jobs: [], noLoc: [] };
+          try {
+            if (/\.csv$/i.test(n)) {
+              var j = savedCsvJobs(text);
+              L.pins = j.pins; L.jobs = j.jobs; L.noLoc = j.noLoc;
+            } else if (/\.kml$/i.test(n)) {
+              L.pins = parseKmlPins(text);
+            } else {
+              var gp = parseGeoJsonPins(text);
+              L.pins = Array.prototype.slice.call(gp);
+              L.noLoc = (gp.noLoc || []).slice();
+            }
+          } catch (e) { /* an unreadable list is skipped, not fatal */ }
+          /* A file is a list when it holds places in any form: pins
+             ready to plant, short links awaiting lookup, or names
+             Google left location-less (reported for ticked lists). */
+          if (L.pins.length || L.jobs.length || L.noLoc.length) lists.push(L);
+        }).catch(function () { /* unreadable entry — skip it */ });
+      });
+    });
+    return chain.then(function () {
+      if (!lists.length) { toast('No pins found in that archive.'); return; }
+      if (lists.length === 1) { mergePinLists(lists); return; }
+      pickPinLists(lists);
+    });
+  }).catch(function () { toast('Could not read that pin file.'); });
+}
 function importPinsFile(file) {
   var lower = String((file && file.name) || '').toLowerCase();
+  /* 2026-11-25 (item 8): a .zip that is a KMZ in disguise (a readable
+     KML inside) keeps the KMZ path below; any other .zip is read as a
+     Takeout-style archive of list files. */
+  if (/\.zip$/i.test(lower) && file.arrayBuffer) {
+    file.arrayBuffer().then(function (buf) {
+      return kmzToKmlText(buf).then(function (kml) {
+        if (kml) {
+          var pins;
+          try { pins = parseKmlPins(kml); }
+          catch (e) { toast('Could not read that pin file.'); return; }
+          finishPinParse(pins, []);
+          return;
+        }
+        return importTakeoutZip(buf);
+      });
+    }).catch(function () { toast('Could not read that pin file.'); });
+    return;
+  }
   /* Q185: KMZ is binary — read it as bytes and unzip in the browser. */
   if (/\.kmz$/i.test(lower) && file.arrayBuffer) {
     file.arrayBuffer().then(function (buf) { return kmzToKmlText(buf); }).then(function (kml) {
@@ -10597,7 +12485,7 @@ function importPinFromLink() {
     function done(coords) {
       if (!coords) { toast('Could not find a location in that link.'); return; }
       closeModal();
-      runPinImport([{ name: placeNameFromMapsUrl(url), lat: coords.lat, lng: coords.lng }], []);
+      runPinImport([{ name: placeNameFromMapsUrl(url), lat: coords.lat, lng: coords.lng }], [], { focusMap: true });
     }
     var hit = coordsFromMapsUrl(url);
     if (hit) { done(hit); return; }
@@ -10610,13 +12498,34 @@ function importPinFromLink() {
   };
   setTimeout(function () { try { inp.focus(); } catch (e) { /* noop */ } }, 150);
 }
+/* (Item 20-C, 2026-11-25, Tanner — Option D): a planted pin whose name
+   is already borne takes the next free number AT THE DOOR: the first
+   bearer keeps the bare name; duplicates land "Name 2", "Name 3", …,
+   skipping any number already taken. The check is scoped to the
+   line the pin lands on (2026-11-25 evening, Tanner — the per-line
+   ruling, matching the save guard's scope): a name borne only on
+   another line does not number this pin. Pins planted earlier in the same run are already
+   in Store.data.sets, so they count. Existing piles are NOT renamed —
+   this governs the door, not the past. */
+function importedSetName(rawName, lineId) {
+  var base = String(rawName || '').trim() || 'Imported set';
+  var taken = {};
+  (Store.data.sets || []).forEach(function (s) {
+    if (s.lineId !== lineId) return;
+    taken[String(s.name || '').trim().toLowerCase()] = true;
+  });
+  if (!taken[base.toLowerCase()]) return base;
+  var n = 2;
+  while (taken[(base + ' ' + n).toLowerCase()]) n++;
+  return base + ' ' + n;
+}
 /* One set per pin on the active line. Trap type, set type, and every
    attractant list land "unspecified" ('' / []) so the Q5 scorecard buckets
    them honestly until the user fills them in from the set's map sheet. */
 function addImportedSet(pin, lineId) {
   var s = {
     id: uid('s'),
-    name: pin.name || 'Imported set',
+    name: importedSetName(pin.name, lineId),
     lat: pin.lat, lng: pin.lng,
     county: null,
     trapType: '', setType: '',
@@ -10636,29 +12545,118 @@ function mergePinIntoSet(pin, set) {
   var n = String(set.name || '').trim().toLowerCase();
   if ((!n || n === 'imported set') && pin.name) set.name = pin.name;
 }
-/* Duplicate dialog: three choices. "Delete incoming pin" is worded to be
-   unmistakable that only the import is discarded — the app's data stays. */
-function askPinDuplicate(pin, set, cb) {
+/* Duplicate dialog: three choices, asked ONCE per import (2026-11-26,
+   Tanner — the location door gets the name door's treatment). A single
+   spot-match names the pin and the set, as the old per-pin dialog did;
+   several matches are counted and the answer covers every one of them.
+   "Delete incoming" is worded to be unmistakable that only the import
+   is discarded — the app's data stays. */
+function askPinDuplicateRun(matches, cb) {
+  var n = matches.length;
+  var body = n === 1
+    ? '<p>&ldquo;' + esc(matches[0].pinName || 'Unnamed pin') + '&rdquo; lands on top of your existing set &ldquo;' + esc(matches[0].targetName || 'Unnamed set') + '&rdquo;.</p>'
+    : '<p>' + n + ' pins in this import land on top of sets already on this line. Pick once &mdash; your answer covers every spot-match in this import.</p>';
   showModal(
     '<h3>' + esc(t('modal.pinhere')) + '</h3>' +
-    '<p>&ldquo;' + esc(pin.name || 'Unnamed pin') + '&rdquo; lands on top of your existing set &ldquo;' + esc(set.name || 'Unnamed set') + '&rdquo;.</p>' +
+    body +
     '<div class="btn-row">' +
-    '<button class="btn-secondary" id="m-pin-skip" type="button">Skip</button>' +
-    '<button class="btn-secondary" id="m-pin-merge" type="button">Merge</button>' +
-    '<button class="btn-danger" id="m-pin-delete" type="button">Delete incoming pin</button>' +
+    '<button class="btn-secondary" id="m-pin-skip" type="button">' + (n === 1 ? 'Skip' : 'Skip all') + '</button>' +
+    '<button class="btn-secondary" id="m-pin-merge" type="button">' + (n === 1 ? 'Merge' : 'Merge all') + '</button>' +
+    '<button class="btn-danger" id="m-pin-delete" type="button">' + (n === 1 ? 'Delete incoming pin' : 'Delete all incoming') + '</button>' +
     '</div>' +
-    '<p class="dim" style="margin-bottom:0">Delete incoming pin throws away just this import &mdash; your app data is untouched.</p>'
+    '<p class="dim" style="margin-bottom:0">Delete incoming throws away just ' + (n === 1 ? 'this import' : 'those imports') + ' &mdash; your app data is untouched.</p>'
   );
   $('m-pin-skip').onclick = function () { closeModal(); cb('skip'); };
   $('m-pin-merge').onclick = function () { closeModal(); cb('merge'); };
   $('m-pin-delete').onclick = function () { closeModal(); cb('delete'); };
 }
-function runPinImport(pins, noLoc) {
+/* (2026-11-25 evening, Tanner — the import half of the name design):
+   when incoming pins carry a name that a set ALREADY ON THIS LINE
+   bears, the trapper chooses, ONCE per name, for the whole run:
+   throw the incoming pins away, delete the set(s) on this line, or
+   rename the incoming (they take numbers). A pure auto-number (the
+   old item 20-C silence) is gone for pre-existing collisions: names
+   also arrive through doors that never blocked — imports, clones —
+   so a wall with no asked resolution would strand the name. Pins
+   whose names collide only with EACH OTHER still number silently
+   in addImportedSet; other lines are never consulted (the per-line
+   ruling). Deleting is Q38-honest: the dialog itself carries the
+   gone-forever warning, and a pile is counted in it — the delete
+   choice purges every bearer of that name on this line, because
+   asking once means the answer must clear the name completely. */
+function askPinNameCollision(group, bearers, cb) {
+  var nm = group[0].name || 'Unnamed pin';
+  var nPins = group.length, nSets = bearers.length;
+  showModal(
+    '<h3>Name already on this line</h3>' +
+    '<p>' + nPins + ' incoming pin' + (nPins === 1 ? '' : 's') + ' named &ldquo;' + esc(nm) + '&rdquo;, and this line already has ' +
+    nSets + ' set' + (nSets === 1 ? '' : 's') + ' with that name. Pick once — your answer covers every &ldquo;' + esc(nm) + '&rdquo; in this import.</p>' +
+    '<p>Deleting the set' + (nSets === 1 ? '' : 's') + ' on this line removes ' + (nSets === 1 ? 'it' : 'them') + ' for good — catches, photos, and voice memos go too, History included.</p>' +
+    '<div class="btn-row">' +
+    '<button class="btn-secondary" id="m-nc-rename" type="button">Rename the incoming</button>' +
+    '<button class="btn-secondary" id="m-nc-discard" type="button">Throw away the incoming</button>' +
+    '<button class="btn-danger" id="m-nc-delete" type="button">' + (nSets === 1 ? 'Delete the set on this line' : 'Delete all ' + nSets + ' sets on this line') + '</button>' +
+    '</div>'
+  );
+  $('m-nc-rename').onclick = function () { closeModal(); cb('rename'); };
+  $('m-nc-discard').onclick = function () { closeModal(); cb('discard'); };
+  $('m-nc-delete').onclick = function () { closeModal(); cb('delete-existing'); };
+}
+function resolvePinNameCollisions(pins, lineId, counts, done) {
+  var pre = (Store.data.sets || []).filter(function (s) { return s.lineId === lineId; });
+  var byName = {};
+  pins.forEach(function (p) {
+    var k = normNameKey(p.name);
+    (byName[k] = byName[k] || []).push(p);
+  });
+  var clashKeys = Object.keys(byName).filter(function (k) {
+    return pre.some(function (s) { return normNameKey(s.name) === k; });
+  });
+  if (!clashKeys.length) { done(pins); return; }
+  var decisions = {};
+  var i = 0;
+  function nextKey() {
+    if (i >= clashKeys.length) {
+      done(pins.filter(function (p) { return decisions[normNameKey(p.name)] !== 'discard'; }));
+      return;
+    }
+    var k = clashKeys[i++];
+    var bearers = pre.filter(function (s) { return normNameKey(s.name) === k; });
+    askPinNameCollision(byName[k], bearers, function (choice) {
+      if (choice === 'discard') {
+        decisions[k] = 'discard';
+        counts.deleted += byName[k].length;
+      } else if (choice === 'delete-existing') {
+        bearers.forEach(function (s) { purgeSetEverywhere(s.id); });
+        /* the name stands free on this line now — the run's own
+           numbering gives the first pin the bare name, numbers rest */
+      }
+      /* 'rename': the standing bearer keeps the name; addImportedSet
+         numbers the incoming pins against this line, as before */
+      nextKey();
+    });
+  }
+  nextKey();
+}
+function runPinImport(pins, noLoc, opts) {
+  /* Beta: no Unlock gatePinImport wrapper (betas are uncapped) — the
+     feature runs directly, per the port's hard rule 10. */
+  runPinImportNow(pins, noLoc, opts);
+}
+function runPinImportNow(pins, noLoc, opts) {
   var lineId = activeLineId();
   if (!lineId) { toast('Add a trap line first.'); return; }
-  var existing = activeSets().slice();
   var counts = { imported: 0, skipped: 0, merged: 0, deleted: 0 };
-  var i = 0;
+  /* (2026-11-25 evening, Tanner): a name that meets a set already on
+     this line is ASKED about, once per name — never silently
+     numbered over. The planting below runs on the kept pins. */
+  resolvePinNameCollisions(pins, lineId, counts, function (keptPins) {
+    plantImportedPins(keptPins, noLoc, lineId, counts, opts);
+  });
+}
+function plantImportedPins(pins, noLoc, lineId, counts, opts) {
+  var existing = activeSets().slice();
+  var focusId = null;
   function finish() {
     Store.save(); refreshMarkers(); renderHistory(); renderTotals();
     var msg = 'Pin import: ' + counts.imported + ' imported, ' + counts.skipped + ' skipped, ' + counts.merged + ' merged, ' + counts.deleted + ' deleted.';
@@ -10669,46 +12667,87 @@ function runPinImport(pins, noLoc) {
         noLoc.slice(0, 3).join(', ') + (noLoc.length > 3 ? '…' : '') + '.';
     }
     toast(msg);
+    /* (2026-11-25 evening, Tanner): a pin added from a pasted link
+       TAKES HIM TO IT on the map — the paste door is one pin, and
+       landing back on the Data tab left him hunting for it. Only
+       when a set stands at the end (planted or merged into); a
+       skipped or thrown-away pin stays put. jumpToSet is the app's
+       own jump: it un-filters the set's status and pauses follow so
+       the map does not snap back to his position. */
+    if (opts && opts.focusMap && focusId) {
+      switchTab('map');
+      jumpToSet(focusId);
+    }
   }
-  function next() {
-    if (i >= pins.length) { finish(); return; }
-    var pin = pins[i++];
+  /* (2026-11-26, Tanner): the spot-match question is asked ONCE for
+     the whole run, like the name question — the old loop asked per
+     pin, and a bulk re-import (21 pins over a line already holding
+     them) stacked a dialog per match. So the run is CLASSIFIED
+     first: each pin is matched against the standing sets and the
+     spots of pins classified fresh ahead of it (the same occupancy
+     the old walk built as it went). One answer — skip, merge, or
+     delete incoming — then governs every match when the plan plants
+     in order; a match whose target is a pin planted earlier in this
+     same run resolves to that planted set. */
+  var spots = existing.slice();
+  var plan = pins.map(function (pin) {
     var dup = null;
-    for (var j = 0; j < existing.length; j++) {
-      if (pinNearSet(pin, existing[j])) { dup = existing[j]; break; }
+    for (var j = 0; j < spots.length; j++) {
+      if (pinNearSet(pin, spots[j])) { dup = spots[j]; break; }
     }
+    var entry = { pin: pin, dup: dup, planted: null, spot: null };
     if (!dup) {
-      existing.push(addImportedSet(pin, lineId));
-      counts.imported++;
-      next();
-      return;
+      entry.spot = { lat: pin.lat, lng: pin.lng, _entry: entry };
+      spots.push(entry.spot);
     }
-    askPinDuplicate(pin, dup, function (choice) {
-      if (choice === 'merge') { mergePinIntoSet(pin, dup); counts.merged++; }
+    return entry;
+  });
+  var matchEntries = plan.filter(function (e) { return !!e.dup; });
+  function targetOf(e) {
+    return (e.dup && e.dup._entry) ? e.dup._entry.planted : e.dup;
+  }
+  function targetNameOf(e) {
+    if (e.dup && e.dup._entry) return e.dup._entry.pin.name;
+    return e.dup ? e.dup.name : '';
+  }
+  function plantAll(choice) {
+    plan.forEach(function (e) {
+      if (!e.dup) {
+        var ns = addImportedSet(e.pin, lineId);
+        e.planted = ns;
+        focusId = ns.id;
+        counts.imported++;
+        return;
+      }
+      var target = targetOf(e);
+      if (choice === 'merge' && target) { mergePinIntoSet(e.pin, target); focusId = target.id; counts.merged++; }
       else if (choice === 'delete') { counts.deleted++; }
       else { counts.skipped++; }
-      next();
     });
+    finish();
   }
-  next();
+  if (!matchEntries.length) { plantAll(null); return; }
+  askPinDuplicateRun(matchEntries.map(function (e) {
+    return { pinName: e.pin.name, targetName: targetNameOf(e) };
+  }), function (choice) { plantAll(choice); });
 }
 function eraseAll() {
   /* B29: math gate first (shared harder version) — then the typed confirmation. */
   mathGate(function () { eraseAllTyped(); });
 }
 function eraseAllTyped() {
-  confirmModal(t('danger.erase.title'),
-    t('danger.erase.body'),
-    t('danger.erase.ok'), function () {
+  confirmModal('Erase everything?',
+    'All sets, catches, license photos, and voice memos on <strong>this phone</strong> will be permanently deleted. Back up all data (JSON) first if you want to restore it later.',
+    'Erase everything', function () {
       /* Q65: typed confirmation — DELETE EVERYTHING, not just DELETE.
          A kid tapping through the warnings can't get past this. The button
          stays dead until the full phrase is typed. */
       showModal(
-        '<h3>' + esc(t('modal.erasetype')) + '</h3>' +
-        '<p>' + t('danger.erase.typebody') + '</p>' +
-        '<input type="text" id="m-erase-type" placeholder="' + esc(t('modal.eraseplaceholder')) + '" autocomplete="off" autocapitalize="characters" style="width:100%;margin:8px 0">' +
-        '<div class="btn-row"><button class="btn-secondary" id="m-cancel" type="button">' + esc(t('common.cancel')) + '</button>' +
-        '<button class="btn-danger" id="m-erase-go" type="button" disabled>' + esc(t('danger.erase.ok')) + '</button></div>'
+        '<h3>Type DELETE EVERYTHING to erase everything</h3>' +
+        '<p>There is no undo and no cloud copy. Type <strong>DELETE EVERYTHING</strong> in the box, then tap the button. Deleted data is gone forever.</p>' +
+        '<input type="text" id="m-erase-type" placeholder="Type DELETE EVERYTHING here" autocomplete="off" autocapitalize="characters" style="width:100%;margin:8px 0">' +
+        '<div class="btn-row"><button class="btn-secondary" id="m-cancel" type="button">Cancel</button>' +
+        '<button class="btn-danger" id="m-erase-go" type="button" disabled>Erase everything</button></div>'
       );
       var einp = $('m-erase-type'), ego = $('m-erase-go');
       $('m-cancel').onclick = closeModal;
@@ -10838,6 +12877,7 @@ function switchTab(name) {
   /* B15: while a pin is being placed the rest of the app is locked — the
      placement bar's own buttons are the only way out. */
   if (document.body.classList.contains('placing')) return;
+  fitAppHeight(); /* 2026-11-26: every tab switch re-pins the shell height (see fitAppHeight) */
   var tabs = document.querySelectorAll('#tabbar button');
   for (var i = 0; i < tabs.length; i++) tabs[i].classList.toggle('active', tabs[i].getAttribute('data-tab') === name);
   var panes = document.querySelectorAll('.pane');
@@ -10856,7 +12896,7 @@ function switchTab(name) {
   if (name === 'licenses') { renderLicenses(); renderLandowners(); renderPaperworkMileage(); renderMyTags(); }
   if (name === 'lines') renderLines();
   try { sweepClearInputs($('pane-' + name)); } catch (e) {} /* ij (Q304): pane boxes carry the same clear × */
-  reportViewport(); /* fj: keep the About diagnostic fresh, incl. bannerB while on the map */
+  reportViewport(); /* fj: keep the About diagnostic fresh, incl. bannerB while on the map — beta keeps the diagnostic (audit U3) */
 }
 
 /* ca9: switch the app's language and re-render the current screen in place.
@@ -10879,6 +12919,9 @@ function applyLanguage(lang, asDefault) {
   if (langSel) langSel.value = lang;
   var ub = $('update-banner');
   if (ub) { var ubs = ub.querySelector('span'); if (ubs) ubs.textContent = t('update.ready'); var ubb = $('update-reload'); if (ubb) ubb.textContent = t('update.reload'); }
+  /* Store build: the About unlock block (and an open unlock sheet) is
+     purchase.js's own surface — re-render it in the new language.
+     (D15 port, 2026-12-12: this call came with the translated copy.) */
   applyStaticI18n();
   buildStateSelect($('settings-state'), activeStateCode());
   var ob = $('onboard-state');
@@ -10915,6 +12958,14 @@ function refreshForLine() {
   scoreUI.species = ''; scoreUI.h2hA = ''; scoreUI.h2hB = ''; /* per-line picks */
   var hs = $('history-search'); if (hs) hs.value = '';
   refreshMarkers();
+  /* (2026-11-25 evening, Tanner's item-7 field failure on Build 105):
+     the sign layer never re-drew on a line switch — this function
+     re-renders the set pins and a dozen views, but Markers.render()
+     was never called here, so the previous line's signs stayed
+     painted (and tappable, and deletable) on every line he visited.
+     The render itself was always scoped correctly; it just never
+     ran. The sign layer now follows the line like the set pins. */
+  if (window.Markers) Markers.render();
   renderHistory();
   renderTotals();
   renderSeasons($('seasons-search') ? $('seasons-search').value : '');
@@ -10924,6 +12975,7 @@ function refreshForLine() {
   renderMyTags(); /* gw: tag records follow the active line too */
   renderMapStatusFilters();
   buildStateSelect($('settings-state'), activeStateCode());
+  renderSettingsZip(); /* Item 7: the ZIP box follows the line too */
   renderSettingsLineName();
   renderTabToggles();
   renderCatchAlertsToggle(); /* Q182 */
@@ -10978,13 +13030,12 @@ function renderLines() {
     })(rows[i]);
   }
 }
+/* 2026-12-12 (Tanner): the Add-line box is the choice only — Cancel / Clone /
+   Add. The name + state form lives in showNewLineForm, reached only by Add,
+   so the Q12 suggestion sheet no longer springs up before a choice is made,
+   and a name typed for a new line is never discarded by picking Clone.
+   Ported from beta build ja. */
 function showAddLineModal() {
-  /* 2026-12-12 (Tanner): the choice comes first — no name box on this box.
-     The old box opened with the name field auto-focused, so the suggestion
-     sheet sprang up before he could choose anything, and a name typed here
-     was thrown away when he picked Clone (the clone asks for its own name).
-     Now: pick Add or Clone first; the name is asked after, in the step that
-     uses it. */
   showModal(
     '<h3>' + esc(t('lines.new')) + '</h3>' +
     '<div class="btn-row" style="margin-top:14px"><button class="btn-secondary" id="m-cancel" type="button">' + esc(t('common.cancel')) + '</button>' +
@@ -10995,7 +13046,7 @@ function showAddLineModal() {
   $('m-clone').onclick = function () { showClonePicker(); };
   $('m-add').onclick = function () { showNewLineForm(); };
 }
-/* The new-line form — name + state — reached only after choosing Add. */
+/* The new-line form proper: name (Q12 suggestions) + state, Back to the choice. */
 function showNewLineForm() {
   showModal(
     '<h3>' + esc(t('lines.new')) + '</h3>' +
@@ -11075,15 +13126,22 @@ function showLineEditModal(id) {
     if (!name) { toast('Give the line a name.'); return; }
     var code = $('m-line-state').value;
     if (!code) { toast('Pick the trapping state for this line.'); return; }
+    var stateChanged = ln.state !== code;
     ln.name = name;
     ln.state = code;
+    /* Item 7: state and ZIP never disagree, whichever door changed the
+       state; a state change on the active line arms the pending map
+       jump instead of moving the map now (Q110's fitMapHome yields). */
+    if (stateChanged && ln.zip && zipStateCode(ln.zip) !== code) ln.zip = '';
+    if (stateChanged && id === Store.data.activeLineId) ln.jumpPending = true;
     rememberEntry('linename', name); /* Q12 */
     Store.save();
     closeModal();
     renderLines();
     renderSettingsLineName();
+    renderSettingsZip(); /* Item 7: the box reflects a cleared ZIP at once */
     renderLineBar();
-    if (id === Store.data.activeLineId) { renderSeasons($('seasons-search').value); fitMapHome(); } /* Q110: home wins on state change too */
+    if (id === Store.data.activeLineId) { renderSeasons($('seasons-search').value); if (!stateChanged) fitMapHome(); }
     toast('Line saved.');
   };
   $('m-del').onclick = function () { closeModal(); deleteLine(id); };
@@ -11093,25 +13151,32 @@ function deleteLine(id) {
   var ln = lineById(d, id);
   if (!ln) return;
   if (d.lines.length <= 1) { toast('You need at least one trap line.'); return; }
-  var nSets = 0, nLogs = 0, nTrips = 0;
+  var nSets = 0, nLogs = 0, nTrips = 0, nMarkers = 0;
   d.sets.forEach(function (s) { if (s.lineId === id) nSets++; });
   d.logs.forEach(function (l) { if (l.lineId === id) nLogs++; });
   (d.trips || []).forEach(function (t) { if (t && t.lineId === id) nTrips++; });
+  (d.markers || []).forEach(function (m) { if (m && m.lineId === id) nMarkers++; });
   /* Q154 (2026-10-06): Tanner's ruling — deleting a line deletes ALL of
      its data: sets, catch logs (History included), photos, voice memos,
-     mileage trips, everything. One gone-forever warning; no empty-first. */
+     mileage trips, everything. One gone-forever warning; no empty-first.
+     Item 15 (2026-11-25): Tanner settles item 10's flagged question — a
+     deleted line's sign markers DIE WITH THE LINE. No adoption by another
+     line, no orphans: the records and their photos and voice memos go too,
+     the same Q38 discipline the sets have always had. */
   var what = [];
   if (nSets) what.push(nSets + ' set' + (nSets === 1 ? '' : 's'));
   if (nLogs) what.push(nLogs + ' catch log' + (nLogs === 1 ? '' : 's') + ' (removed from History too)');
   if (nTrips) what.push(nTrips + ' mileage trip' + (nTrips === 1 ? '' : 's'));
+  if (nMarkers) what.push(nMarkers + ' sign marker' + (nMarkers === 1 ? '' : 's'));
   confirmModal('Delete \u201C' + esc(ln.name) + '\u201D?',
     (what.length
       ? 'This will permanently delete the line and <b>everything on it</b>: ' + what.join(', ') + ', plus their photos and voice memos.'
       : 'The empty line will be removed.') +
     ' This cannot be undone \u2014 deleted data is gone forever.',
     'Delete line', function () {
-      var deadSetIds = {}, deadLogIds = {}, deadMemoIds = {};
+      var deadSetIds = {}, deadLogIds = {}, deadMemoIds = {}, deadMarkerIds = {};
       d.sets.forEach(function (x) { if (x.lineId === id) deadSetIds[x.id] = true; });
+      (d.markers || []).forEach(function (m) { if (m && m.lineId === id) deadMarkerIds[m.id] = true; });
       d.logs.forEach(function (l) {
         if (l.lineId === id || deadSetIds[l.setId]) {
           deadLogIds[l.id] = true;
@@ -11119,15 +13184,20 @@ function deleteLine(id) {
         }
       });
       d.lines = d.lines.filter(function (x) { return x.id !== id; });
+      if (d.mapShowByLine) delete d.mapShowByLine[id]; /* per-line Show: the line's view goes with it */
       d.sets = d.sets.filter(function (x) { return x.lineId !== id; });
+      /* Item 15: the line's sign markers are removed outright — records
+         gone, not re-homed (their media dies in the sweeps below). */
+      if (Array.isArray(d.markers)) d.markers = d.markers.filter(function (m) { return !m || m.lineId !== id; });
       d.logs = d.logs.filter(function (l) { return !(l.lineId === id || deadSetIds[l.setId]); });
       if (Array.isArray(d.activity)) d.activity = d.activity.filter(function (a) { return !(a.lineId === id || deadSetIds[a.setId]); }); /* Q272 */
       /* Q8: a line's trips go with it. */
       d.trips = (d.trips || []).filter(function (t) { return !t || t.lineId !== id; });
-      /* photos + voice memos on the line's sets/logs go too (Q38: gone everywhere) */
+      /* photos + voice memos on the line's sets/logs go too (Q38: gone everywhere);
+         Item 15: a dead marker's photos (keyed by markerId) die in the same sweep */
       IDB.all('photos').then(function (all) {
         all.forEach(function (ph) {
-          if (!(deadSetIds[ph.setId] || deadLogIds[ph.logId])) return;
+          if (!(deadSetIds[ph.setId] || deadLogIds[ph.logId] || deadMarkerIds[ph.markerId])) return;
           if (photoURLs[ph.id]) { URL.revokeObjectURL(photoURLs[ph.id]); delete photoURLs[ph.id]; }
           delete photoById[ph.id];
           IDB.del('photos', ph.id);
@@ -11135,7 +13205,7 @@ function deleteLine(id) {
       }).catch(function () { /* noop */ });
       IDB.all('memos').then(function (all) {
         all.forEach(function (m) {
-          if (!(deadSetIds[m.setId] || deadMemoIds[m.id])) return;
+          if (!(deadSetIds[m.setId] || deadMemoIds[m.id] || deadMarkerIds[m.markerId])) return;
           if (memoURLs[m.id]) { URL.revokeObjectURL(memoURLs[m.id]); delete memoURLs[m.id]; }
           IDB.del('memos', m.id);
         });
@@ -11150,8 +13220,7 @@ function deleteLine(id) {
 
 /* Q83: clone a line — new season, old ground. The clone carries the line's
    settings, home, and every set's location + trap setup (deep-copied, fresh
-   ids, each set keeping its source status (2026-12-12, Tanner — a clone no
-   longer revives pulled or missing sets to active), check clock restarted). Catches, check history,
+   ids, status reset to active, check clock restarted). Catches, check history,
    photos, mileage trips, and landowners stay on the source line.
    Q222 (2026-10-27, Tanner's pick): the dialog offers a checkbox — checked by
    default, shown only when the source line has landowners — to copy the
@@ -11176,7 +13245,7 @@ function cloneLine(id) {
     '<p style="margin-top:10px">The new line gets this line\u2019s set locations and trap setups' +
     (nSets ? ' (' + nSets + ' set' + (nSets === 1 ? '' : 's') + ')' : '') +
     ' \u2014 no catches, no check history, no set photos, and no bait or lure (that changes day to day). ' +
-    'Each set keeps its status from this line \u2014 pulled stays pulled, missing stays missing.</p>' +
+    'Each set keeps its status from this line \u2014 pulled stays pulled, missing stays missing \u2014 with a fresh check clock.</p>' +
     (nLo ? '<label class="checkline" style="margin-top:12px"><input type="checkbox" id="m-clone-lo" checked>' +
       '<span>Also copy the landowner notebook \u2014 ' + nLo + ' landowner' + (nLo === 1 ? '' : 's') +
       ': names, phone numbers, notes, boundaries, and permission-slip and boundary photos.</span></label>' +
@@ -11212,12 +13281,15 @@ function cloneLine(id) {
           trapMods: Array.isArray(s.trapMods) ? s.trapMods.slice() : [],
           notes: s.notes || '',
           bait: [], lure: [], urine: [], visual: [], audio: [], other: [],
-          status: normStatus(s.status), dateSet: todayISO(), /* 2026-12-12 (Tanner): the clone keeps each set's status as it stood on the source line */
-          missingReason: (normStatus(s.status) === 'missing') ? (s.missingReason || null) : null, /* a missing set keeps its reason — the set form requires one */
-          missingDetail: (normStatus(s.status) === 'missing') ? (s.missingDetail || null) : null,
+          /* 2026-12-12 (Tanner): a clone keeps each set's source status —
+             pulled stays pulled, missing stays missing. normStatus('') → active
+             for legacy sets that never recorded one. Ported from beta build iz. */
+          status: normStatus(s.status), dateSet: todayISO(),
+          datePulled: normStatus(s.status) === 'pulled' ? todayISO() : null,
+          missingReason: normStatus(s.status) === 'missing' ? (s.missingReason || null) : null,
+          missingDetail: normStatus(s.status) === 'missing' ? (s.missingDetail || null) : null,
           createdAt: Date.now(), lastActivity: Date.now() /* Q68: fresh check clock */
         };
-        if (c.status === 'pulled') c.datePulled = c.dateSet; /* as the New Set save does for a set born pulled */
         d.sets.push(c);
       });
       /* Q222: landowner notebook copy — records first (fresh ids), then the
@@ -11342,6 +13414,7 @@ function enterMain() {
   renderHistory(); renderTotals(); renderSeasons(''); renderLicenses();
   renderMapStatusFilters();
   buildStateSelect($('settings-state'), activeStateCode());
+  renderSettingsZip(); /* Item 7 */
   renderSettingsLineName();
   renderLineBar();
   $('settings-weather').checked = !!Store.data.weatherOn;
@@ -11367,17 +13440,11 @@ function enterMain() {
       toast(this.checked ? 'Sunrise & sunset are on.' : 'Sunrise & sunset are off.');
     };
   }
-  /* gn: my trap tag — plain text, saved like every other setting; shown
-     back on the Seasons tab beside the state's trap-tag rule. */
-  var tagInput = $('settings-traptag');
-  if (tagInput) {
-    tagInput.value = Store.data.trapTag || '';
-    tagInput.onchange = function () {
-      Store.data.trapTag = this.value.trim();
-      Store.save();
-      toast(Store.data.trapTag ? 'Trap tag saved.' : 'Trap tag cleared.');
-    };
-  }
+  /* My Trap Tag lives in Paperwork as a list of saved tags with a
+     landowner-style editor (see the My Trap Tag module at
+     renderTrapTagSection / openTrapTagForm); the old single field's
+     silent change-commit is retired. */
+  wireTrapTagSection();
   /* Q103: GPS coordinates stay hidden (screenshot-safe) unless this is on. Default off. */
   $('settings-showcoords').checked = !!Store.data.showCoords;
   $('settings-showcoords').onchange = function () {
@@ -11416,6 +13483,19 @@ function enterMain() {
   if (langSel) {
     langSel.value = Store.data.lang || appLang();
     langSel.onchange = function () { applyLanguage(this.value); };
+  }
+  /* 2026-12-12 (Tanner): "New set starts" — a global two-way choice,
+     saved on Store.data like the toggles above. Default 'carry' (the
+     standing carry-forward); 'blank' opens every new set empty.
+     openSetForm reads it; Edit Set never does. */
+  var nsSel = $('settings-newset');
+  if (nsSel) {
+    nsSel.value = Store.data.newSetStart === 'blank' ? 'blank' : 'carry';
+    nsSel.onchange = function () {
+      Store.data.newSetStart = this.value === 'blank' ? 'blank' : 'carry';
+      Store.save();
+      toast(this.value === 'blank' ? 'New sets will start blank.' : 'New sets will carry over the last set.');
+    };
   }
   /* gw: tag records toggle — off hides the catch-sheet Tag section and
      My Tags everywhere; stored records are never deleted. Default on. */
@@ -11885,6 +13965,7 @@ function setVariationFields(foundation, name) {
   var sel = $('sf-setvariation');
   if (!sel) return;
   sel.value = name || '';
+  refreshClearPill(sel); /* a bare .value write fires no event — the pill follows the value it just wrote */
   /* A stored custom that predates remembering joins the list now, so it
      opens as a plain option from here on. (gj) */
   if (name && foundation && (SET_VARIATIONS[foundation] || []).indexOf(name) === -1) {
@@ -12090,15 +14171,16 @@ function showTripModal(lineId, tripId) {
   var notePhotos = [];
   /* hm (2026-11-20, Q195): notes parity — Tanner ruled note, voice, and
      photo in ALL notes sections, and the trip editor's Notes field was
-     the one gap. It gains the set/log pattern: a Voice → notes button
-     (hidden when voice is off; on the installed iPhone app it gives way
-     to the keyboard-mic tip, the ga rule) and an Add photo button whose
-     photos classify as trip photos (kind 'note'). */
-  /* 2026-11-24 (Tanner): the Voice → notes button is gone everywhere —
-     the notes field carries the keyboard-mic tip as plain text instead.
-     (Ported from the US store build 2026-12-09.) */
+     the one gap. It gains the set/log pattern: an Add photo button whose
+     photos classify as trip photos (kind 'note'). 2026-11-24 (Tanner):
+     the Voice → notes button is gone everywhere — the notes field
+     carries the keyboard-mic tip as plain text instead. */
   var tripVoiceTip = '<p class="dim" id="voice-tripnotes-tip" style="margin:8px 0 0">Tap the microphone key on your keyboard to dictate a note.</p>';
-  showModal(
+  /* Item 21 (2026-11-25): docked, same family as the landowner form —
+     at 918/984px of content in a 707px card this editor's Save sat
+     below the phone's viewport entirely on open. */
+  showDockedModal(
+    '<div class="modal-scroll">' +
     '<h3>' + esc(trip ? t('tripform.edit') : t('tripform.log')) + '</h3>' +
     '<label class="field" for="m-trip-date">' + esc(t('tripform.date')) + '</label>' +
     '<input type="date" id="m-trip-date" value="' + esc(trip ? trip.date : todayISO()) + '">' +
@@ -12121,18 +14203,20 @@ function showTripModal(lineId, tripId) {
     '<div class="lic-grid" id="m-trip-photos"></div>' +
     '<label class="field" for="m-trip-notes">Notes <span class="dim">(optional)</span></label>' +
     '<input type="text" id="m-trip-notes" maxlength="80" placeholder="e.g. River bottoms check" value="' + esc(trip ? trip.notes || '' : '') + '">' +
-    /* hm (Q195): the notes row — Add photo, the pair the set and log
-       notes sections carry; the voice button retired 2026-11-24. */
+    /* hm (Q195): the notes row — Add photo full width, tip below. */
     '<div class="btn-row" style="margin-top:8px">' +
-    '<button class="btn-small btn-secondary" id="m-note-photo" type="button"><img class="bi" src="assets/icons/camera.png" alt="">Add a photo</button></div>' +
+    '<button class="btn-small btn-ghost" id="m-note-photo" type="button">+ Add a photo</button></div>' +
     tripVoiceTip +
     '<div class="photo-strip" id="m-trip-note-photos" style="margin-top:8px"></div>' +
     '<input type="file" id="m-odo-photo-input" class="hidden-file" accept="image/*">' +
-    '<div class="btn-row" style="margin-top:14px"><button class="btn-secondary" id="m-cancel" type="button">Cancel</button>' +
+    '</div>' +
+    '<div class="modal-actions">' +
+    '<div class="btn-row"><button class="btn-secondary" id="m-cancel" type="button">Cancel</button>' +
     '<button class="btn-primary" id="m-ok" type="button">' + esc(trip ? t('common.save') : t('tripform.add')) + '</button></div>' +
     /* Tanner 2026-10-07 (dg): the trip box lost its Delete button — deleting
        a trip happens here in the form, like the landowner Edit screen. */
-    (trip ? '<button class="btn-danger" id="m-trip-del" type="button" style="margin-top:10px;width:100%">' + esc(t('tripform.delete')) + '</button>' : '')
+    (trip ? '<button class="btn-danger" id="m-trip-del" type="button" style="margin-top:10px;width:100%">' + esc(t('tripform.delete')) + '</button>' : '') +
+    '</div>'
   );
   /* Live miles readout — updates as he types. */
   function updateOdoMiles() {
@@ -12189,7 +14273,7 @@ function showTripModal(lineId, tripId) {
     if (!f || !photoTarget) return;
     var target = photoTarget;
     photoTarget = null;
-    /* A failed photo never blocks anything — it just doesn't attach. */
+    /* A failed photo never blocks anything — it just doesn'trip attach. */
     try {
       downscalePhoto(f, function (blob) {
         if (!blob) return;
@@ -12198,7 +14282,7 @@ function showTripModal(lineId, tripId) {
         else if (target === 'note') { notePhotos.push(blob); renderTripNotePhotos(); }
         else { endPhoto = blob; setPhotoThumb('m-end-photo-note', blob); }
       });
-    } catch (e) { /* noop — saving the trip matters, the photo doesn't */ }
+    } catch (e) { /* noop — saving the trip matters, the photo doesn'trip */ }
   };
   /* Q163 (revised): show already-attached trip photos as thumbnails; tap
      opens full-size in a new tab (back-link returns to the app). */
@@ -12283,7 +14367,14 @@ function buildMileageRows() {
     var trips = tripsForLine(ln.id);
     if (!trips.length) return;
     trips.forEach(function (t) {
-      rows.push([t.date, ln.name, t.startOdo, t.endOdo, Math.round(tripMiles(t) * 10) / 10, t.notes || '']);
+      var noteCell = t.notes || '';
+      /* 2026-11-25 (Tanner): a GPS trip's auto-filed coverage sentence
+         never reaches the CSV, in either of its forms — the bare
+         sentence or the old "GPS track · 0:00 · …" composite. Anything
+         a user actually wrote exports verbatim; odometer trips' notes
+         pass through untouched, always. */
+      if (t.source === 'gps-track' && noteIsCoverageSentence(cleanedGpsNote(t))) noteCell = '';
+      rows.push([t.date, ln.name, t.startOdo, t.endOdo, Math.round(tripMiles(t) * 10) / 10, noteCell]);
     });
     rows.push(['TOTAL', ln.name, '', '', Math.round(lineTripTotal(ln.id) * 10) / 10, '']);
   });
@@ -12293,8 +14384,14 @@ function exportMileage() {
   var n = 0;
   (Store.data.lines || []).forEach(function (ln) { n += tripsForLine(ln.id).length; });
   if (!n) { toast('No trips logged on any line yet.'); return; }
-  downloadCSV('opossum-foot-mileage-all-lines-' + todayISO() + '.csv', buildMileageRows());
+  var rep = buildMileageReport();
+  downloadCSV(rep.fname, rep.rows);
   toast('Mileage CSV downloaded.');
+}
+/* The mileage report as {fname, rows} — the single generator behind
+   both the Export mileage button and the all-reports ZIP (item 17). */
+function buildMileageReport() {
+  return { fname: 'opossum-foot-mileage-all-lines-' + todayISO() + '.csv', rows: buildMileageRows() };
 }
 
 /* ================= 15. WIRING ================= */
@@ -12353,12 +14450,12 @@ function wireUp() {
   $('btn-home-cancel').onclick = cancelHomePick;
   /* Tanner 2026-10-07: ZIP jump in the home picker. */
   $('btn-home-zip').onclick = homeZipJump;
-  $('btn-home-city').onclick = homeCitySubmit;
   $('home-zip').addEventListener('keydown', function (ev) {
     if (ev.key === 'Enter') { ev.preventDefault(); homeZipJump(); }
   });
   /* Q186: city jump in the home picker (bundled city list, offline). */
   $('home-city').addEventListener('input', renderCityMatches);
+  $('btn-home-city').onclick = homeCitySubmit;
   $('home-city').addEventListener('keydown', function (ev) {
     if (ev.key === 'Enter') { ev.preventDefault(); homeCitySubmit(); }
   });
@@ -12534,11 +14631,12 @@ function wireUp() {
   });
   /* Q71: memo recording, playback, and deletion live on the Edit Set form.
      The summary sheet is strictly read-only. */
-  $('btn-se-memo').onclick = function () { Memo.toggle(editingSetId, $('btn-se-memo'), null, 'se-memos', true); };
+  $('btn-se-memo').onclick = function () { Memo.toggle(editingSetId || pendingSetMemoId, $('btn-se-memo'), null, 'se-memos', true); };
 
   /* log sheet */
   /* Q12: Other-event species + log notes learn from use, tap-to-fill */
   attachSuggest('log-species-free', 'log-species-free-suggest', 'otherspecies');
+  attachSuggest('log-species-custom', 'log-species-custom-suggest', 'catchspecies');
   /* #6 (2026-10-01): Tanner — no tap-to-fill suggestions on catch-log notes either. */
   $('log-species-search').oninput = function () { renderSpeciesList(this.value); };
   var dispBtns = document.querySelectorAll('#log-disposition button');
@@ -12567,8 +14665,11 @@ function wireUp() {
   /* Q226: post-catch prompt actions — Update opens the full Edit Set form
      for the set just caught on; Keep just closes. */
   $('btn-pc-update').onclick = function () { var id = postCatchSetId; postCatchSetId = null; if (id) openSetForm(null, id); };
-  /* 2026-11-24 (Tanner, store tree; restored to the betas 2026-12-09):
-     OK under Update this set — commits the tag entry, closes, confirms. */
+  /* 2026-11-24 (Tanner): OK under Update this set, same full size. The
+     tag fields write through as they change (pcTagWrite), so nothing is
+     pending in the ordinary run — OK still makes one final write from
+     the fields as they stand, closes the sheet, and says "Saved" out
+     loud, which is the confirmation this sheet was missing. */
   $('btn-pc-ok').onclick = function () { pcTagWrite(); postCatchSetId = null; closeSheets(); toast('Saved.'); };
   /* Voice memo on the catch: records to the set's memo store now, and the
      memo id is linked to this catch when it saves. */
@@ -12619,6 +14720,7 @@ function wireUp() {
     renderTagEditPhoto();
   };
   $('btn-save-tag').onclick = saveTagRecord;
+  $('btn-delete-tag').onclick = deleteTagRecord;
   /* gw scope 3: post-catch sheet tag entry — write-through fields. */
   $('pc-tag-number').onchange = pcTagWrite;
   $('pc-tag-date').onchange = pcTagWrite;
@@ -12800,20 +14902,44 @@ function wireUp() {
   $('landowner-search').oninput = function () { renderLandowners(); };
 
   /* settings */
-  $('settings-state').onchange = function () {
-    var code = this.value;
-    var al = activeLine();
-    if (!code || !al || code === al.state) return;
-    al.state = code;
-    Store.save();
-    renderSeasons('');
-    fitMapHome(); /* Q110: the line's home wins over the new state's center */
-    /* Tanner 2026-09-30: the state-mismatch alert must re-evaluate now —
-       otherwise it sits on screen after the state was just fixed in Settings. */
-    checkStateMismatch(lastStateInfo);
-    var e = stateEntry(code);
-    toast('Trapping state is now ' + (e ? e.name : code) + '.');
-  };
+  /* Item 7: the picker goes through the one state-change door
+     (applyLineStateChange); the ZIP box beside it commits through
+     commitSettingsZip below. The home picker's ZIP (#home-zip) is
+     deliberately NOT given the same auto-apply: it has its own Go
+     button beside the box, and it commits nothing — homeZipJump
+     only pans the map inside a live picking session, with the map
+     moving in front of the user's eyes as the confirmation. */
+  $('settings-state').onchange = function () { applyLineStateChange(this.value); };
+  var settingsZipInp = $('settings-zip');
+  if (settingsZipInp) {
+    /* Tanner, 2026-11-25: the iOS numeric keypad has no Enter key,
+       and he could not tell whether his typed ZIP had taken. So the
+       box commits ITSELF the moment the fifth digit lands, then
+       blurs — the keyboard drops and the state flipping above is
+       the visible proof. commitSettingsZip is idempotent per value:
+       a 'change' carrying the value already committed (the one the
+       auto-blur fires, or leaving the field after an Enter commit)
+       is a no-op, so nothing toasts, notes, or re-arms twice. A
+       6th+ character (ZIP+4) never auto-fires; the ordinary change
+       path still takes the final value when he leaves the field. */
+    var commitSettingsZip = function (auto) {
+      var v = settingsZipInp.value.trim();
+      if (settingsZipCommitted !== null && v === settingsZipCommitted) {
+        if (auto) settingsZipInp.blur(); /* already took — just drop the keyboard */
+        return;
+      }
+      settingsZipChanged();
+      settingsZipCommitted = settingsZipInp.value.trim();
+      if (auto) settingsZipInp.blur();
+    };
+    settingsZipInp.addEventListener('change', function () { commitSettingsZip(false); });
+    settingsZipInp.addEventListener('keydown', function (ev) {
+      if (ev.key === 'Enter') { ev.preventDefault(); commitSettingsZip(false); }
+    });
+    settingsZipInp.addEventListener('input', function () {
+      if (settingsZipInp.value.replace(/\D/g, '').length === 5) commitSettingsZip(true);
+    });
+  }
   $('btn-backup').onclick = exportFullBackup;
   $('btn-export-media').onclick = exportMediaZip; /* Q214 */
   $('btn-share-line').onclick = shareActiveLine; /* fx: AirDrop / Nearby Share a line */
@@ -12822,6 +14948,7 @@ function wireUp() {
   $('btn-export-catches').onclick = exportCatches;
   $('btn-export-sets').onclick = exportSets;
   $('btn-export-mileage').onclick = exportMileage; /* Q8 */
+  $('btn-export-all-reports').onclick = exportAllReports; /* Item 17 */
   $('btn-import').onclick = function () { $('import-file').click(); };
   $('import-file').onchange = function () {
     if (this.files && this.files[0]) importDataFile(this.files[0]);
@@ -12931,41 +15058,29 @@ function isNativeApp() {
     return !!(window.Capacitor && Capacitor.isNativePlatform && Capacitor.isNativePlatform());
   } catch (e) { return false; }
 }
-/* ix (2026-12-09): the keyboard-era guard for browser contexts, the
-   browser half of the store build's Nov 25–26 shell cure (ported after
-   Tanner's field report: the beta shell collapsed to a strip in the
-   in-app browser with the keyboard open, tab bar stranded over black —
-   the Builds 74/80 + Build 118 failure shape). _appHFull remembers the
-   tallest innerHeight seen at the current width (a rotation resets it
-   via the width change); while a text field holds focus, or a resize
-   reads drastically shorter than that full height, the read is the
-   keyboard's, not the screen's — the shell keeps its full height and
-   the inner panes scroll, per the doctrine: the keyboard is an inset,
-   never a shell resize. The heal hooks below then re-measure on the
-   user's next natural action, so no short read can stick. */
-var _appHFull = 0, _appHFullW = 0;
 function fitAppHeight() {
   try {
-    /* Keyboard regime (2026-11-25): while the keyboard is open the
-       shell height is FROZEN at its keyboard-closed value (native:
-       js/keyboard.js publishes __ofKbOpen; it calls fitAppHeight
-       again on keyboardWillHide to resync). */
+    /* Keyboard regime (2026-11-25): while the iOS keyboard is open the
+       shell height is FROZEN at its keyboard-closed value. The
+       keyboard is an inset (--kb-inset, js/keyboard.js), never a
+       shell resize — a shell that also shrank would double-count the
+       keyboard against the panes' inset padding. keyboard.js calls
+       fitAppHeight() again on keyboardWillHide to resync. */
     if (window.__ofKbOpen) return;
+    /* 2026-11-26 (Build 118 field report): the native app is a
+       chromeless full-screen webview, so it takes the standalone path
+       too — 100vh is its true screen. It previously fell to the
+       innerHeight branch (navigator.standalone is false under
+       Capacitor), where one short innerHeight read (screen minus a
+       keyboard's height) stuck: the fixed body clipped to the short
+       layout viewport (the fl / bug-237961 failure shape), the title
+       slid under the clock, and the tab bar stranded mid-screen over
+       black until a tab switch happened to force a re-measure. */
     if (isStandaloneApp() || isNativeApp()) {
       document.documentElement.classList.add('of-standalone');
       document.documentElement.style.setProperty('--app-h', '100vh');
     } else {
-      var h = window.innerHeight, w = window.innerWidth;
-      if (w !== _appHFullW) { _appHFull = h; _appHFullW = w; }
-      else if (h > _appHFull) _appHFull = h;
-      var ae = document.activeElement;
-      var typing = !!(ae && (ae.tagName === 'INPUT' || ae.tagName === 'TEXTAREA' || ae.tagName === 'SELECT'));
-      if (_appHFull && (typing || h < _appHFull * 0.75) && h < _appHFull) {
-        /* keyboard-era read: keep the full height */
-        document.documentElement.style.setProperty('--app-h', _appHFull + 'px');
-      } else {
-        document.documentElement.style.setProperty('--app-h', h + 'px');
-      }
+      document.documentElement.style.setProperty('--app-h', window.innerHeight + 'px');
     }
   } catch (e) { /* noop */ }
   reportViewport(); /* fj: fill the About diagnostic line with the phone's real numbers */
@@ -13010,13 +15125,21 @@ function reportViewport() {
       ' · safeB ' + Math.round(safeB) + ' · appH ' + appH + ' · bannerB ' + banB;
   } catch (e) { /* noop */ }
 }
+
+/* Item 8 (2026-11-24, Tanner): the fj viewport diagnostic readout
+   (win/vv/scr/safeB/appH/bannerB, once shown in Settings → About) is
+   REMOVED — element, updater, and call sites. It only ever READ the
+   layout; nothing consumed its numbers. The layout math it described
+   stays: fitAppHeight() above still pins --app-h, which is what holds
+   the shell at the true viewport height (css/styles.css B27/fh). */
 if (typeof window !== 'undefined') {
   window.addEventListener('resize', fitAppHeight);
   window.addEventListener('orientationchange', fitAppHeight);
   if (window.visualViewport) window.visualViewport.addEventListener('resize', fitAppHeight);
-  /* 2026-11-26 (store build; ported 2026-12-09): self-heal hooks — a
-     stale short --app-h must not survive the user's next natural
-     action. Returning to the app re-measures by design now. */
+  /* 2026-11-26: self-heal hooks — a stale short --app-h must not be
+     able to survive the user's next natural action. Returning to the
+     app and switching tabs re-measure by design now, not (as in the
+     Build 118 field report) by a tab switch's incidental side effect. */
   window.addEventListener('focus', fitAppHeight);
   document.addEventListener('visibilitychange', function () {
     if (!document.hidden) fitAppHeight();
@@ -13027,14 +15150,19 @@ fitAppHeight(); /* set it at parse time too, before first paint */
 function boot() {
   fitAppHeight(); /* fh: pin the app to the true visible height (see below) */
   Store.load();
-  applyStaticI18n(); /* ca9: static chrome in the reader's language from first paint */
+  applyStaticI18n(); /* ca9 (store merge 2026-12-04): static chrome in the reader's language from first paint — the beta calls this from its viewport diagnostic, which the store build removed (Item 8), so boot carries it here */
   /* ho (Q249): the set form's static combo fields, wired once — their
      option lists are computed live (maker catalog, the type cascade's
      stash, the foundation/variation stashes). */
   comboAttach('sf-maker', 'sf-maker-suggest', function () { return makerComboOptions(); }, {});
   comboAttach('sf-type', 'sf-type-suggest', function () { return window._sfTypeOpts || ALL_TRAP_TYPES.slice(); }, { noneLabel: t('common.none') });
   comboAttach('sf-settype', 'sf-settype-suggest', function () { return window._sfSetTypeOpts || []; }, { noneLabel: t('common.none') });
-  comboAttach('sf-setvariation', 'sf-setvariation-suggest', function () { return window._sfVarOpts || []; }, { noneLabel: t('common.none') });
+  comboAttach('sf-setvariation', 'sf-setvariation-suggest', function () { return window._sfVarOpts || []; }, { noneLabel: t('common.none'),
+    /* gj: variation customs live under their foundation — the bag key
+       follows the Set Type field's current value; no foundation
+       picked, no bag (the value still lands; variationFieldValue's
+       own read-time rule governs its memory). */
+    customKey: function () { var f = $('sf-settype') ? $('sf-settype').value.trim() : ''; return f ? 'sf-setvariation:' + f : null; } });
   /* ho (Q248): every other manually typed field in the sheets and the
      home bar gets the clear × (the Set Name model). Fields already
      carrying one (suggest/combo fields wrap themselves) are skipped by
@@ -13061,7 +15189,7 @@ function boot() {
       /* ho (Q249): the variation is one combo field now — a foundation
          change clears it, as the rebuilt dropdown used to. */
       var vf = $('sf-setvariation');
-      if (vf) vf.value = '';
+      if (vf) { vf.value = ''; refreshClearPill(vf); } /* cleared bare on a foundation change — its pill follows */
     }
   });
   /* gi (2026-11-16, Tanner): a name typed under Other… joins its list the
